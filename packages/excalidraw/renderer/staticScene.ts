@@ -315,7 +315,7 @@ const _renderStaticScene = ({
   // Apply zoom
   context.scale(appState.zoom.value, appState.zoom.value);
 
-  if (appState.pageModeEnabled && appState.pagePreset) {
+  if (!isExporting && appState.pageModeEnabled && appState.pagePreset) {
     const dims = getPageDimensions(
       appState.pagePreset,
       appState.pageOrientation,
@@ -326,20 +326,17 @@ const _renderStaticScene = ({
       const x = originX + appState.scrollX;
       const y = originY + appState.scrollY;
       context.save();
-      if (!isExporting) {
-        // the workspace reads as gray so the paper sheet stands out as a
-        // distinct surface, not just an outline on the canvas background
-        context.fillStyle = WorkspaceBackground[renderConfig.theme];
-        context.fillRect(
-          0,
-          0,
-          normalizedWidth / appState.zoom.value,
-          normalizedHeight / appState.zoom.value,
-        );
-        context.shadowColor = "rgba(0, 0, 0, 0.15)";
-        context.shadowBlur = 12;
-        context.shadowOffsetY = 4;
-      }
+      // The workspace reads as gray so the paper stands out as a surface.
+      context.fillStyle = WorkspaceBackground[renderConfig.theme];
+      context.fillRect(
+        0,
+        0,
+        normalizedWidth / appState.zoom.value,
+        normalizedHeight / appState.zoom.value,
+      );
+      context.shadowColor = "rgba(0, 0, 0, 0.15)";
+      context.shadowBlur = 12;
+      context.shadowOffsetY = 4;
       context.fillStyle = appState.viewBackgroundColor || "#ffffff";
       context.fillRect(x, y, dims.width, dims.height);
       context.shadowColor = "transparent";
@@ -366,7 +363,12 @@ const _renderStaticScene = ({
     );
   }
 
-  if (renderConfig.clipToFrame) {
+  if (renderConfig.clipToPage) {
+    const { width, height } = renderConfig.clipToPage;
+    context.beginPath();
+    context.rect(0, 0, width, height);
+    context.clip();
+  } else if (renderConfig.clipToFrame) {
     const frame = renderConfig.clipToFrame;
     context.beginPath();
     context.rect(

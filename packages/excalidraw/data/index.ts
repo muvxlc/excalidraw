@@ -1,5 +1,6 @@
 import {
   DEFAULT_EXPORT_PADDING,
+  getPageDimensions,
   DEFAULT_FILENAME,
   IMAGE_MIME_TYPES,
   isFirefox,
@@ -91,6 +92,7 @@ export const prepareElementsForExport = (
 
   return {
     exportingFrame,
+    isExportingSelection,
     exportedElements: cloneJSON(exportedElements) as ExportedElements,
   };
 };
@@ -105,15 +107,23 @@ export const exportCanvas = async (
     name = appState.name || DEFAULT_FILENAME,
     fileHandle = null,
     exportingFrame = null,
+    exportSelectionOnly = false,
   }: {
     exportPadding?: number;
     /** filename, if applicable */
     name?: string;
     fileHandle?: FileSystemFileHandle | null;
     exportingFrame: NonDeleted<ExcalidrawFrameLikeElement> | null;
+    exportSelectionOnly?: boolean;
   },
 ) => {
-  if (elements.length === 0) {
+  if (
+    elements.length === 0 &&
+    !exportingFrame &&
+    (exportSelectionOnly ||
+      !appState.pageModeEnabled ||
+      !getPageDimensions(appState.pagePreset, appState.pageOrientation))
+  ) {
     throw new Error(t("alerts.cannotExportEmptyCanvas"));
   }
 
@@ -121,6 +131,7 @@ export const exportCanvas = async (
     ...getExportConfigFromAppState(appState),
     padding: exportPadding,
     exportingFrame,
+    exportSelectionOnly,
   };
 
   if (type === "svg" || type === "clipboard-svg") {

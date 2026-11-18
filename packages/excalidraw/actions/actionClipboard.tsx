@@ -139,11 +139,8 @@ export const actionCopyAsSvg = register({
       };
     }
 
-    const { exportedElements, exportingFrame } = prepareElementsForExport(
-      elements,
-      appState,
-      true,
-    );
+    const { exportedElements, exportingFrame, isExportingSelection } =
+      prepareElementsForExport(elements, appState, true);
 
     try {
       await exportCanvas(
@@ -153,6 +150,7 @@ export const actionCopyAsSvg = register({
         app.files,
         {
           exportingFrame,
+          exportSelectionOnly: isExportingSelection,
           name: app.getName(),
         },
       );
@@ -211,14 +209,12 @@ export const actionCopyAsPng = register({
       includeElementsInFrames: true,
     });
 
-    const { exportedElements, exportingFrame } = prepareElementsForExport(
-      elements,
-      appState,
-      true,
-    );
+    const { exportedElements, exportingFrame, isExportingSelection } =
+      prepareElementsForExport(elements, appState, true);
     try {
       await exportCanvas("clipboard", exportedElements, appState, app.files, {
         exportingFrame,
+        exportSelectionOnly: isExportingSelection,
         name: app.getName(),
       });
       return {

@@ -1,6 +1,5 @@
 import {
   DEFAULT_CANVAS_BACKGROUND_PICKS,
-  getPageDimensions,
   MAX_ZOOM,
   MIN_ZOOM,
   THEME,
@@ -444,25 +443,21 @@ export const actionChangePagePreset = register<{
       return false;
     }
     const nextOrientation = value.orientation ?? appState.pageOrientation;
-    const prevDimensions = getPageDimensions(
-      appState.pagePreset,
-      appState.pageOrientation,
-    );
-    const nextDimensions = getPageDimensions(value.preset, nextOrientation);
-
-    // keep the paper sheet's center fixed in scene coordinates by shifting
-    // the scroll by half the size delta; drawn elements are untouched
+    // The renderer centers each sheet on the same scene origin regardless of
+    // its dimensions. Keep scroll unchanged so preset changes preserve center.
     let scrollX = appState.scrollX;
     let scrollY = appState.scrollY;
-    if (prevDimensions && nextDimensions) {
-      const zoom = appState.zoom.value;
-      scrollX += (nextDimensions.width - prevDimensions.width) / 2 / zoom;
-      scrollY += (nextDimensions.height - prevDimensions.height) / 2 / zoom;
-    } else if (nextDimensions) {
-      // coming from the infinite canvas the sheet would sit at the top-left
-      // corner, so centre it in the viewport instead
-      scrollX += appState.width / 2;
-      scrollY += appState.height / 2;
+    const zoom = appState.zoom.value;
+    if (
+      value.preset !== null &&
+      (!appState.pageModeEnabled || appState.pagePreset === null) &&
+      (scrollX * zoom <= 0 ||
+        scrollX * zoom >= appState.width ||
+        scrollY * zoom <= 0 ||
+        scrollY * zoom >= appState.height)
+    ) {
+      scrollX = appState.width / (2 * zoom);
+      scrollY = appState.height / (2 * zoom);
     }
 
     return {
@@ -471,6 +466,10 @@ export const actionChangePagePreset = register<{
         pagePreset: value.preset,
         pageModeEnabled: value.preset !== null,
         pageOrientation: nextOrientation,
+        exportScale:
+          value.preset !== null && !appState.pageModeEnabled
+            ? 1
+            : appState.exportScale,
         scrollX,
         scrollY,
       },
@@ -491,25 +490,10 @@ export const actionTogglePageOrientation = register({
     const nextOrientation: PageOrientation =
       appState.pageOrientation === "portrait" ? "landscape" : "portrait";
 
-    // swap width/height deltas so the sheet center stays fixed
-    const dimensions = getPageDimensions(
-      appState.pagePreset,
-      appState.pageOrientation,
-    );
-    let scrollX = appState.scrollX;
-    let scrollY = appState.scrollY;
-    if (dimensions) {
-      const zoom = appState.zoom.value;
-      scrollX += (dimensions.height - dimensions.width) / 2 / zoom;
-      scrollY += (dimensions.width - dimensions.height) / 2 / zoom;
-    }
-
     return {
       appState: {
         ...appState,
         pageOrientation: nextOrientation,
-        scrollX,
-        scrollY,
       },
       captureUpdate: CaptureUpdateAction.EVENTUALLY,
     };

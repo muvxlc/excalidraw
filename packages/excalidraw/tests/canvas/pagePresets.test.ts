@@ -71,91 +71,82 @@ describe("pagePresets", () => {
         ...overrides,
       } as AppState);
 
-    it("preserves center on actionChangePagePreset", () => {
-      const appState = createBaseAppState();
-      const prevDims = getPageDimensions("A4", "portrait")!;
-      const nextDims = getPageDimensions("A5", "portrait")!;
+    const center = (state: AppState) => {
+      const dims = getPageDimensions(state.pagePreset, state.pageOrientation);
+      if (!dims) {
+        throw new Error("Expected a paper preset");
+      }
+      const zoom = state.zoom.value;
+      const left = (-dims.width / 2 + state.scrollX) * zoom;
+      const top = (-dims.height / 2 + state.scrollY) * zoom;
+      return [left + (dims.width * zoom) / 2, top + (dims.height * zoom) / 2];
+    };
 
-      const result = (actionChangePagePreset.perform as any)([], appState, {
-        preset: "A5",
-        orientation: "portrait",
-      });
+    it.each([0.5, 1, 2])(
+      "keeps the rendered center at zoom %s",
+      async (zoom) => {
+        let state = createBaseAppState({
+          zoom: { value: zoom as AppState["zoom"]["value"] },
+          scrollX: 138.5,
+          scrollY: 72.25,
+        });
+        const initialCenter = center(state);
+        for (const [preset, orientation] of [
+          ["A5", "portrait"],
+          ["A4", "portrait"],
+          ["A4", "landscape"],
+          ["A5", "landscape"],
+          [null, "landscape"],
+          ["A4", "landscape"],
+          [null, "landscape"],
+          ["A5", "landscape"],
+        ] as const) {
+          const result = await (state.pagePreset === preset
+            ? actionTogglePageOrientation.perform([], state)
+            : actionChangePagePreset.perform(
+                [],
+                state,
+                { preset },
+                window.h.app,
+              ));
+          if (!result) {
+            throw new Error("Expected a page setup update");
+          }
+          expect(result).not.toHaveProperty("elements");
+          state = { ...state, ...result.appState };
+          expect(state.pagePreset).toBe(preset);
+          expect(state.pageOrientation).toBe(orientation);
+          expect(state.pageModeEnabled).toBe(preset !== null);
+          if (preset) {
+            expect(center(state)[0]).toBeCloseTo(initialCenter[0], 5);
+            expect(center(state)[1]).toBeCloseTo(initialCenter[1], 5);
+          }
+        }
+      },
+    );
 
-      expect(result).not.toBe(false);
-      const resAppState = (result as any).appState;
-      expect(resAppState.pagePreset).toBe("A5");
-      expect(resAppState.pageOrientation).toBe("portrait");
-      expect(resAppState.pageModeEnabled).toBe(true);
-
-      const expectedScrollX =
-        appState.scrollX + (nextDims.width - prevDims.width) / 2;
-      const expectedScrollY =
-        appState.scrollY + (nextDims.height - prevDims.height) / 2;
-      expect(resAppState.scrollX).toBeCloseTo(expectedScrollX, 5);
-      expect(resAppState.scrollY).toBeCloseTo(expectedScrollY, 5);
-
-      const prevCenterX = -appState.scrollX + prevDims.width / 2;
-      const prevCenterY = -appState.scrollY + prevDims.height / 2;
-      const nextCenterX = -resAppState.scrollX + nextDims.width / 2;
-      const nextCenterY = -resAppState.scrollY + nextDims.height / 2;
-      expect(nextCenterX).toBeCloseTo(prevCenterX, 5);
-      expect(nextCenterY).toBeCloseTo(prevCenterY, 5);
-    });
-
-    it("centres the sheet in the viewport when leaving the infinite canvas", () => {
-      const appState = createBaseAppState({
-        pagePreset: null,
-        pageModeEnabled: false,
-        scrollX: 0,
-        scrollY: 0,
-      });
-
-      const result = (actionChangePagePreset.perform as any)([], appState, {
-        preset: "A4",
-      });
-      expect(result).not.toBe(false);
-      const resAppState = (result as any).appState;
-
-      const dims = getPageDimensions("A4", "portrait")!;
-      const sheetLeft = -dims.width / 2 + resAppState.scrollX;
-      const sheetTop = -dims.height / 2 + resAppState.scrollY;
-      expect(sheetLeft + dims.width / 2).toBeCloseTo(appState.width / 2, 5);
-      expect(sheetTop + dims.height / 2).toBeCloseTo(appState.height / 2, 5);
-    });
-
-    it("preserves center on actionTogglePageOrientation", () => {
-      const appState = createBaseAppState({
-        pagePreset: "A4",
-        pageOrientation: "portrait",
-      });
-      const portraitDims = getPageDimensions("A4", "portrait")!;
-      const landscapeDims = getPageDimensions("A4", "landscape")!;
-
-      const result = (actionTogglePageOrientation.perform as any)(
-        [],
-        appState,
-        null,
-      );
-
-      expect(result).not.toBe(false);
-      const resAppState = (result as any).appState;
-      expect(resAppState.pageOrientation).toBe("landscape");
-
-      const expectedScrollX =
-        appState.scrollX + (portraitDims.height - portraitDims.width) / 2;
-      const expectedScrollY =
-        appState.scrollY + (portraitDims.width - portraitDims.height) / 2;
-
-      expect(resAppState.scrollX).toBeCloseTo(expectedScrollX, 5);
-      expect(resAppState.scrollY).toBeCloseTo(expectedScrollY, 5);
-
-      const prevCenterX = -appState.scrollX + portraitDims.width / 2;
-      const prevCenterY = -appState.scrollY + portraitDims.height / 2;
-      const nextCenterX = -resAppState.scrollX + landscapeDims.width / 2;
-      const nextCenterY = -resAppState.scrollY + landscapeDims.height / 2;
-      expect(nextCenterX).toBeCloseTo(prevCenterX, 5);
-      expect(nextCenterY).toBeCloseTo(prevCenterY, 5);
-    });
+    it.each([0.5, 1, 2])(
+      "centers an off-screen sheet on entry at zoom %s",
+      async (zoom) => {
+        const state = createBaseAppState({
+          pagePreset: null,
+          pageModeEnabled: false,
+          scrollX: -37,
+          scrollY: 96,
+          zoom: { value: zoom as AppState["zoom"]["value"] },
+        });
+        const result = await actionChangePagePreset.perform(
+          [],
+          state,
+          { preset: "A4" },
+          window.h.app,
+        );
+        if (!result) {
+          throw new Error("Expected a page setup update");
+        }
+        expect(center({ ...state, ...result.appState })).toEqual([500, 400]);
+      },
+    );
   });
 
   describe("paper sheet rendering", () => {
