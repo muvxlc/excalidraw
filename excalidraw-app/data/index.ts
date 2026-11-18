@@ -84,12 +84,14 @@ export type SocketUpdateDataSource = {
     type: WS_SUBTYPES.INIT;
     payload: {
       elements: readonly OrderedExcalidrawElement[];
+      pageSetup?: RoomPageSetup;
     };
   };
   SCENE_UPDATE: {
     type: WS_SUBTYPES.UPDATE;
     payload: {
       elements: readonly OrderedExcalidrawElement[];
+      pageSetup?: RoomPageSetup;
     };
   };
   MOUSE_LOCATION: {
@@ -119,6 +121,47 @@ export type SocketUpdateDataSource = {
     };
   };
 };
+
+export type CollabPageSettings = Pick<
+  AppState,
+  "pagePreset" | "pageOrientation" | "pageModeEnabled"
+>;
+
+export type RoomPageSetup = {
+  settings: CollabPageSettings;
+  updatedAt: number;
+  socketId: string;
+};
+
+export const LEGACY_ROOM_PAGE_SETUP: RoomPageSetup = {
+  settings: {
+    pagePreset: null,
+    pageOrientation: "portrait",
+    pageModeEnabled: false,
+  },
+  updatedAt: 0,
+  socketId: "",
+};
+
+export const getCollabPageSettings = (
+  state: CollabPageSettings,
+): CollabPageSettings => ({
+  pagePreset: state.pagePreset,
+  pageOrientation: state.pageOrientation,
+  pageModeEnabled: state.pageModeEnabled,
+});
+
+export const samePageSettings = (
+  a: CollabPageSettings,
+  b: CollabPageSettings,
+) =>
+  a.pagePreset === b.pagePreset &&
+  a.pageOrientation === b.pageOrientation &&
+  a.pageModeEnabled === b.pageModeEnabled;
+
+export const compareRoomPageSetup = (a: RoomPageSetup, b: RoomPageSetup) =>
+  a.updatedAt - b.updatedAt ||
+  (a.socketId === b.socketId ? 0 : a.socketId > b.socketId ? 1 : -1);
 
 export type SocketUpdateDataIncoming =
   SocketUpdateDataSource[keyof SocketUpdateDataSource];

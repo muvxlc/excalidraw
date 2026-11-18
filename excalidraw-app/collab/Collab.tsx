@@ -64,8 +64,12 @@ import {
   WS_EVENTS,
 } from "../app_constants";
 import {
+  compareRoomPageSetup,
   generateCollaborationLinkData,
   getCollaborationLink,
+  getCollabPageSettings,
+  LEGACY_ROOM_PAGE_SETUP,
+  samePageSettings,
   getSyncableElements,
 } from "../data";
 import {
@@ -92,6 +96,7 @@ import { collabErrorIndicatorAtom } from "./CollabError";
 import Portal from "./Portal";
 
 import type {
+  RoomPageSetup,
   SocketUpdateDataSource,
   SyncableExcalidrawElement,
 } from "../data";
@@ -304,7 +309,11 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     if (
       this.isCollaborating() &&
       (this.fileManager.shouldPreventUnload(syncableElements) ||
-        !isSavedToFirebase(this.portal, syncableElements))
+        !isSavedToFirebase(
+          this.portal,
+          syncableElements,
+          this.getRoomPageSetup(),
+        ))
     ) {
       // this won't run in time if user decides to leave the site, but
       //  the purpose is to run in immediately after user decides to stay
@@ -323,18 +332,30 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   saveCollabRoomToFirebase = async (
     syncableElements: readonly SyncableExcalidrawElement[],
   ) => {
+    const socket = this.portal.socket;
+    const pageSetup = this.getRoomPageSetup();
+    if (!socket || !pageSetup) {
+      return;
+    }
     syncableElements = cloneJSON(syncableElements);
     try {
       const storedElements = await saveToFirebase(
         this.portal,
         syncableElements,
         this.excalidrawAPI.getAppState(),
+        pageSetup,
       );
 
+      if (this.portal.socket !== socket) {
+        return;
+      }
       this.resetErrorIndicator();
 
       if (this.isCollaborating() && storedElements) {
-        this.handleRemoteSceneUpdate(this._reconcileElements(storedElements));
+        this.applyRemotePageSettings(storedElements.pageSetup);
+        this.handleRemoteSceneUpdate(
+          this._reconcileElements(storedElements.elements),
+        );
       }
     } catch (error: any) {
       const errorMessage = /is longer than.*?bytes/.test(error.message)
@@ -412,6 +433,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
 
   private destroySocketClient = (opts?: { isUnload: boolean }) => {
     this.lastBroadcastedOrReceivedSceneVersion = -1;
+    this.roomPageSetup = null;
     this.portal.close();
     this.fileManager.reset();
     this.followedBy = new Set();
@@ -564,7 +586,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
         captureUpdate: CaptureUpdateAction.NEVER,
       });
 
-      this.saveCollabRoomToFirebase(getSyncableElements(elements));
+      // The first room handshake records and saves the creator's page setup.
     }
 
     // fallback in case you're not alone in the room but still don't receive
@@ -574,11 +596,12 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       INITIAL_SCENE_UPDATE_TIMEOUT,
     );
 
+    const roomSocket = this.portal.socket;
     // All socket listeners are moving to Portal
     this.portal.socket.on(
       "client-broadcast",
       async (encryptedData: ArrayBuffer, iv: Uint8Array<ArrayBuffer>) => {
-        if (!this.portal.roomKey) {
+        if (!this.portal.roomKey || this.portal.socket !== roomSocket) {
           return;
         }
 
@@ -588,27 +611,37 @@ class Collab extends PureComponent<CollabProps, CollabState> {
           this.portal.roomKey,
         );
 
+        if (this.portal.socket !== roomSocket) {
+          return;
+        }
         switch (decryptedData.type) {
           case WS_SUBTYPES.INVALID_RESPONSE:
             return;
           case WS_SUBTYPES.INIT: {
-            if (!this.portal.socketInitialized) {
+            const isInitial = !this.portal.socketInitialized;
+            this.applyRemotePageSettings(
+              decryptedData.payload.pageSetup ?? LEGACY_ROOM_PAGE_SETUP,
+            );
+            if (isInitial) {
               this.initializeRoom({ fetchScene: false });
-              const remoteElements = toBrandedType<
-                readonly RemoteExcalidrawElement[]
-              >(decryptedData.payload.elements);
-              const reconciledElements =
-                this._reconcileElements(remoteElements);
+              const reconciledElements = this._reconcileElements(
+                toBrandedType<readonly RemoteExcalidrawElement[]>(
+                  decryptedData.payload.elements,
+                ),
+              );
               this.handleRemoteSceneUpdate(reconciledElements);
-              // noop if already resolved via init from firebase
               scenePromise.resolve({
                 elements: reconciledElements,
+                appState: this.roomPageSetup?.settings,
                 scrollToContent: true,
               });
             }
             break;
           }
           case WS_SUBTYPES.UPDATE:
+            if (decryptedData.payload.pageSetup) {
+              this.applyRemotePageSettings(decryptedData.payload.pageSetup);
+            }
             this.handleRemoteSceneUpdate(
               this._reconcileElements(
                 toBrandedType<readonly RemoteExcalidrawElement[]>(
@@ -727,33 +760,45 @@ class Collab extends PureComponent<CollabProps, CollabState> {
         this.fallbackInitializationHandler,
       );
     }
-    if (fetchScene && roomLinkData && this.portal.socket) {
-      this.excalidrawAPI.resetScene();
-
+    const socket = this.portal.socket;
+    if (fetchScene && roomLinkData && socket) {
       try {
-        const elements = await loadFromFirebase(
+        const scene = await loadFromFirebase(
           roomLinkData.roomId,
           roomLinkData.roomKey,
-          this.portal.socket,
+          socket,
         );
-        if (elements) {
-          this.setLastBroadcastedOrReceivedSceneVersion(
-            getSceneVersion(elements),
-          );
-
+        if (this.portal.socket !== socket) {
+          return null;
+        }
+        this.applyRemotePageSettings(
+          scene?.pageSetup ?? LEGACY_ROOM_PAGE_SETUP,
+        );
+        if (scene) {
           return {
-            elements,
+            elements: this._reconcileElements(
+              toBrandedType<readonly RemoteExcalidrawElement[]>(scene.elements),
+            ),
+            appState: this.roomPageSetup?.settings,
             scrollToContent: true,
           };
         }
-      } catch (error: any) {
-        // log the error and move on. other peers will sync us the scene.
+      } catch (error) {
         console.error(error);
+        if (this.portal.socket === socket) {
+          this.applyRemotePageSettings(LEGACY_ROOM_PAGE_SETUP);
+        }
       } finally {
-        this.portal.socketInitialized = true;
+        if (this.portal.socket === socket) {
+          this.portal.socketInitialized = true;
+        }
       }
     } else {
+      if (fetchScene && !roomLinkData && !this.roomPageSetup) {
+        this.recordLocalPageSetup();
+      }
       this.portal.socketInitialized = true;
+      this.queueSaveToFirebase();
     }
     return null;
   };
@@ -929,6 +974,53 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     return this.excalidrawAPI.getSceneElementsIncludingDeleted();
   };
 
+  private roomPageSetup: RoomPageSetup | null = null;
+
+  getRoomPageSetup = () => this.roomPageSetup;
+
+  private recordLocalPageSetup = () => {
+    const socketId = this.portal.socket?.id;
+    if (!socketId) {
+      return false;
+    }
+    const settings = getCollabPageSettings(this.excalidrawAPI.getAppState());
+    if (
+      this.roomPageSetup &&
+      samePageSettings(settings, this.roomPageSetup.settings)
+    ) {
+      return false;
+    }
+    // Advance past the last observed revision even if the local clock is behind.
+    this.roomPageSetup = {
+      settings,
+      updatedAt: Math.max(Date.now(), (this.roomPageSetup?.updatedAt ?? 0) + 1),
+      socketId,
+    };
+    return true;
+  };
+
+  applyRemotePageSettings = (pageSetup: RoomPageSetup) => {
+    if (
+      this.roomPageSetup &&
+      compareRoomPageSetup(pageSetup, this.roomPageSetup) <= 0
+    ) {
+      return;
+    }
+    const settings = getCollabPageSettings(pageSetup.settings);
+    // Register the revision before React's onChange.
+    this.roomPageSetup = {
+      settings,
+      updatedAt: pageSetup.updatedAt,
+      socketId: pageSetup.socketId,
+    };
+    if (!samePageSettings(settings, this.excalidrawAPI.getAppState())) {
+      this.excalidrawAPI.updateScene({
+        appState: settings,
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+    }
+  };
+
   onPointerUpdate = throttle(
     (payload: {
       pointer: SocketUpdateDataSource["MOUSE_LOCATION"]["payload"]["pointer"];
@@ -958,12 +1050,18 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   };
 
   broadcastElements = (elements: readonly OrderedExcalidrawElement[]) => {
-    if (
-      getSceneVersion(elements) >
-      this.getLastBroadcastedOrReceivedSceneVersion()
-    ) {
+    if (!this.portal.isOpen() || !this.portal.socket?.id) {
+      return;
+    }
+    const pageChanged = this.recordLocalPageSetup();
+    const sceneVersion = getSceneVersion(elements);
+    const elementsChanged =
+      sceneVersion > this.getLastBroadcastedOrReceivedSceneVersion();
+    if (elementsChanged || pageChanged) {
       this.portal.broadcastScene(WS_SUBTYPES.UPDATE, elements, false);
-      this.lastBroadcastedOrReceivedSceneVersion = getSceneVersion(elements);
+    }
+    if (elementsChanged) {
+      this.lastBroadcastedOrReceivedSceneVersion = sceneVersion;
       this.queueBroadcastAllElements();
     }
   };
@@ -976,7 +1074,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   queueBroadcastAllElements = throttle(() => {
     this.portal.broadcastScene(
       WS_SUBTYPES.UPDATE,
-      this.excalidrawAPI.getSceneElementsIncludingDeleted(),
+      this.getSceneElementsIncludingDeleted(),
       true,
     );
     const currentVersion = this.getLastBroadcastedOrReceivedSceneVersion();

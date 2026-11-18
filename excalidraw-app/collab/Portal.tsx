@@ -50,7 +50,7 @@ class Portal {
       this.broadcastScene(
         WS_SUBTYPES.INIT,
         this.collab.getSceneElementsIncludingDeleted(),
-        /* syncAll */ true,
+        true,
       );
     });
     this.socket.on("room-user-change", (clients: SocketId[]) => {
@@ -88,13 +88,18 @@ class Portal {
     roomId?: string,
   ) {
     if (this.isOpen()) {
+      const socket = this.socket;
+      const currentRoomId = this.roomId;
       const json = JSON.stringify(data);
       const encoded = new TextEncoder().encode(json);
       const { encryptedBuffer, iv } = await encryptData(this.roomKey!, encoded);
 
-      this.socket?.emit(
+      if (!socket || socket !== this.socket || currentRoomId !== this.roomId) {
+        return;
+      }
+      socket.emit(
         volatile ? WS_EVENTS.SERVER_VOLATILE : WS_EVENTS.SERVER,
-        roomId ?? this.roomId,
+        roomId ?? currentRoomId,
         encryptedBuffer,
         iv,
       );
@@ -167,6 +172,7 @@ class Portal {
       type: updateType,
       payload: {
         elements: syncableElements,
+        pageSetup: this.collab.getRoomPageSetup() ?? undefined,
       },
     };
 

@@ -18,11 +18,7 @@ import {
 import { getStorage, ref, uploadBytes } from "firebase/storage";
 
 import type { RemoteExcalidrawElement } from "@excalidraw/excalidraw/data/reconcile";
-import type {
-  ExcalidrawElement,
-  FileId,
-  OrderedExcalidrawElement,
-} from "@excalidraw/element/types";
+import type { ExcalidrawElement, FileId } from "@excalidraw/element/types";
 import type {
   AppState,
   BinaryFileData,
@@ -32,9 +28,14 @@ import type {
 
 import { FILE_CACHE_MAX_AGE_SEC } from "../app_constants";
 
-import { getSyncableElements } from ".";
+import {
+  compareRoomPageSetup,
+  getCollabPageSettings,
+  getSyncableElements,
+  LEGACY_ROOM_PAGE_SETUP,
+} from ".";
 
-import type { SyncableExcalidrawElement } from ".";
+import type { RoomPageSetup, SyncableExcalidrawElement } from ".";
 import type Portal from "../collab/Portal";
 import type { Socket } from "socket.io-client";
 
@@ -90,56 +91,52 @@ type FirebaseStoredScene = {
   ciphertext: Bytes;
 };
 
-const encryptElements = async (
-  key: string,
-  elements: readonly ExcalidrawElement[],
-): Promise<{ ciphertext: ArrayBuffer; iv: Uint8Array }> => {
-  const json = JSON.stringify(elements);
-  const encoded = new TextEncoder().encode(json);
-  const { encryptedBuffer, iv } = await encryptData(key, encoded);
-
-  return { ciphertext: encryptedBuffer, iv };
+type FirebaseRoomPayload = {
+  elements: readonly ExcalidrawElement[];
+  pageSetup: RoomPageSetup;
 };
 
-const decryptElements = async (
+const decryptRoom = async (
   data: FirebaseStoredScene,
   roomKey: string,
-): Promise<readonly ExcalidrawElement[]> => {
+): Promise<FirebaseRoomPayload> => {
   const ciphertext = data.ciphertext.toUint8Array() as Uint8Array<ArrayBuffer>;
   const iv = data.iv.toUint8Array() as Uint8Array<ArrayBuffer>;
-
   const decrypted = await decryptData(iv, ciphertext, roomKey);
-  const decodedData = new TextDecoder("utf-8").decode(
-    new Uint8Array(decrypted),
+  const payload: FirebaseRoomPayload | ExcalidrawElement[] = JSON.parse(
+    new TextDecoder().decode(decrypted),
   );
-  return JSON.parse(decodedData);
+  return Array.isArray(payload)
+    ? { elements: payload, pageSetup: LEGACY_ROOM_PAGE_SETUP }
+    : {
+        elements: payload.elements,
+        pageSetup: {
+          ...payload.pageSetup,
+          settings: getCollabPageSettings(payload.pageSetup.settings),
+        },
+      };
 };
 
-class FirebaseSceneVersionCache {
-  private static cache = new WeakMap<Socket, number>();
-  static get = (socket: Socket) => {
-    return FirebaseSceneVersionCache.cache.get(socket);
-  };
-  static set = (
-    socket: Socket,
-    elements: readonly SyncableExcalidrawElement[],
-  ) => {
-    FirebaseSceneVersionCache.cache.set(socket, getSceneVersion(elements));
-  };
-}
+const firebaseSceneCache = new WeakMap<
+  Socket,
+  { sceneVersion: number; pageSetup: RoomPageSetup }
+>();
 
 export const isSavedToFirebase = (
   portal: Portal,
   elements: readonly ExcalidrawElement[],
+  pageSetup: RoomPageSetup | null,
 ): boolean => {
-  if (portal.socket && portal.roomId && portal.roomKey) {
-    const sceneVersion = getSceneVersion(elements);
-
-    return FirebaseSceneVersionCache.get(portal.socket) === sceneVersion;
+  if (!portal.socket || !portal.roomId || !portal.roomKey) {
+    return true;
   }
-  // if no room exists, consider the room saved so that we don't unnecessarily
-  // prevent unload (there's nothing we could do at that point anyway)
-  return true;
+  const cached = firebaseSceneCache.get(portal.socket);
+  return (
+    !!cached &&
+    cached.sceneVersion === getSceneVersion(elements) &&
+    !!pageSetup &&
+    compareRoomPageSetup(cached.pageSetup, pageSetup) === 0
+  );
 };
 
 export const saveFilesToFirebase = async ({
@@ -174,101 +171,106 @@ export const saveFilesToFirebase = async ({
 const createFirebaseSceneDocument = async (
   elements: readonly SyncableExcalidrawElement[],
   roomKey: string,
+  pageSetup: RoomPageSetup,
 ) => {
-  const sceneVersion = getSceneVersion(elements);
-  const { ciphertext, iv } = await encryptElements(roomKey, elements);
+  const payload: FirebaseRoomPayload = { elements, pageSetup };
+  const encoded = new TextEncoder().encode(JSON.stringify(payload));
+  const { encryptedBuffer, iv } = await encryptData(roomKey, encoded);
   return {
-    sceneVersion,
-    ciphertext: Bytes.fromUint8Array(new Uint8Array(ciphertext)),
+    sceneVersion: getSceneVersion(elements),
+    ciphertext: Bytes.fromUint8Array(new Uint8Array(encryptedBuffer)),
     iv: Bytes.fromUint8Array(iv),
-  } as FirebaseStoredScene;
+  };
 };
 
 export const saveToFirebase = async (
   portal: Portal,
   elements: readonly SyncableExcalidrawElement[],
   appState: AppState,
+  pageSetup: RoomPageSetup,
 ) => {
   const { roomId, roomKey, socket } = portal;
   if (
-    // bail if no room exists as there's nothing we can do at this point
     !roomId ||
     !roomKey ||
     !socket ||
-    isSavedToFirebase(portal, elements)
+    isSavedToFirebase(portal, elements, pageSetup)
   ) {
     return null;
   }
 
   const firestore = _getFirestore();
   const docRef = doc(firestore, "scenes", roomId);
-
-  const storedScene = await runTransaction(firestore, async (transaction) => {
+  const stored = await runTransaction(firestore, async (transaction) => {
     const snapshot = await transaction.get(docRef);
-
     if (!snapshot.exists()) {
-      const storedScene = await createFirebaseSceneDocument(elements, roomKey);
-
-      transaction.set(docRef, storedScene);
-
-      return storedScene;
+      transaction.set(
+        docRef,
+        await createFirebaseSceneDocument(elements, roomKey, pageSetup),
+      );
+      return { elements, pageSetup };
     }
 
-    const prevStoredScene = snapshot.data() as FirebaseStoredScene;
-    const prevStoredElements = getSyncableElements(
-      restoreElements(await decryptElements(prevStoredScene, roomKey), null),
+    const previous = await decryptRoom(
+      snapshot.data() as FirebaseStoredScene,
+      roomKey,
     );
-    const reconciledElements = getSyncableElements(
+    const reconciled = getSyncableElements(
       reconcileElements(
         elements,
-        prevStoredElements as OrderedExcalidrawElement[] as RemoteExcalidrawElement[],
+        toBrandedType<readonly RemoteExcalidrawElement[]>(
+          restoreElements(previous.elements, null),
+        ),
         appState,
       ),
     );
-
-    const storedScene = await createFirebaseSceneDocument(
-      reconciledElements,
-      roomKey,
+    // Use the edit revision even on retries. Saving an old snapshot must not make it newer.
+    const winner =
+      compareRoomPageSetup(pageSetup, previous.pageSetup) > 0
+        ? pageSetup
+        : previous.pageSetup;
+    transaction.update(
+      docRef,
+      await createFirebaseSceneDocument(reconciled, roomKey, winner),
     );
-
-    transaction.update(docRef, storedScene);
-
-    // Return the stored elements as the in memory `reconciledElements` could have mutated in the meantime
-    return storedScene;
+    return { elements: reconciled, pageSetup: winner };
   });
 
-  const storedElements = getSyncableElements(
-    restoreElements(await decryptElements(storedScene, roomKey), null),
-  );
-
-  FirebaseSceneVersionCache.set(socket, storedElements);
-
-  return toBrandedType<RemoteExcalidrawElement[]>(storedElements);
+  firebaseSceneCache.set(socket, {
+    sceneVersion: getSceneVersion(stored.elements),
+    pageSetup: stored.pageSetup,
+  });
+  return {
+    ...stored,
+    elements: toBrandedType<readonly RemoteExcalidrawElement[]>(
+      stored.elements,
+    ),
+  };
 };
 
 export const loadFromFirebase = async (
   roomId: string,
   roomKey: string,
   socket: Socket | null,
-): Promise<readonly SyncableExcalidrawElement[] | null> => {
-  const firestore = _getFirestore();
-  const docRef = doc(firestore, "scenes", roomId);
-  const docSnap = await getDoc(docRef);
+) => {
+  const docSnap = await getDoc(doc(_getFirestore(), "scenes", roomId));
   if (!docSnap.exists()) {
     return null;
   }
-  const storedScene = docSnap.data() as FirebaseStoredScene;
-  const elements = getSyncableElements(
-    restoreElements(await decryptElements(storedScene, roomKey), null, {
-      deleteInvisibleElements: true,
-    }),
+  const room = await decryptRoom(
+    docSnap.data() as FirebaseStoredScene,
+    roomKey,
   );
-
+  const elements = getSyncableElements(
+    restoreElements(room.elements, null, { deleteInvisibleElements: true }),
+  );
   if (socket) {
-    FirebaseSceneVersionCache.set(socket, elements);
+    firebaseSceneCache.set(socket, {
+      sceneVersion: getSceneVersion(elements),
+      pageSetup: room.pageSetup,
+    });
   }
-
-  return elements;
+  return { ...room, elements };
 };
 
 export const loadFilesFromFirebase = async (
