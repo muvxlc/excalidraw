@@ -77,7 +77,10 @@ const ImageExportModal = ({
   );
 
   const [projectName, setProjectName] = useState(name);
-  const [exportSelectionOnly, setExportSelectionOnly] = useState(hasSelection);
+  const [exportSelectionOnly, setExportSelectionOnly] = useState(
+    hasSelection &&
+      !(appStateSnapshot.pageModeEnabled && appStateSnapshot.pagePreset),
+  );
   const [exportWithBackground, setExportWithBackground] = useState(
     appStateSnapshot.exportBackground,
   );
@@ -145,6 +148,7 @@ const ImageExportModal = ({
         padding: DEFAULT_EXPORT_PADDING,
         maxWidthOrHeight: Math.max(maxWidth, maxHeight),
         exportingFrame,
+        exportSelectionOnly,
       },
     })
       .then(async (canvas) => {
@@ -187,6 +191,7 @@ const ImageExportModal = ({
     files,
     exportedElements,
     exportingFrame,
+    exportSelectionOnly,
     projectName,
     exportWithBackground,
     exportWithDarkMode,
@@ -312,6 +317,7 @@ const ImageExportModal = ({
             onClick={() =>
               onExportImage(EXPORT_IMAGE_TYPES.png, exportedElements, {
                 exportingFrame,
+                exportSelectionOnly,
               })
             }
             icon={downloadIcon}
@@ -324,6 +330,7 @@ const ImageExportModal = ({
             onClick={() =>
               onExportImage(EXPORT_IMAGE_TYPES.svg, exportedElements, {
                 exportingFrame,
+                exportSelectionOnly,
               })
             }
             icon={downloadIcon}
@@ -341,6 +348,7 @@ const ImageExportModal = ({
                   exportedElements,
                   {
                     exportingFrame,
+                    exportSelectionOnly,
                   },
                 );
                 onCopy();

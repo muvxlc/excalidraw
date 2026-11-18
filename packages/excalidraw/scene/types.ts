@@ -30,6 +30,8 @@ export type StaticCanvasRenderConfig = {
   canvasBackgroundColor: AppState["viewBackgroundColor"];
   /** export only: clips everything drawn to this frame (square corners) */
   clipToFrame?: ExcalidrawFrameLikeElement | null;
+  /** export only: clips artwork to the exact sheet before raster rounding */
+  clipToPage?: { width: number; height: number } | null;
   // extra options passed to the renderer
   // ---------------------------------------------------------------------------
   imageCache: AppClassProperties["imageCache"];

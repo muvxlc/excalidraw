@@ -240,6 +240,8 @@ type ExportEnvironment = {
 };
 
 type ExportSceneBaseConfig = {
+  /** Export selected artwork using its bounds instead of the paper sheet. */
+  exportSelectionOnly?: boolean;
   /**
    * @default "light"
    */
@@ -619,25 +621,21 @@ const configExportDimension = async ({
   width = cfg.width ?? width;
   height = cfg.height ?? height;
 
-  if (
+  const pageDimensions =
     appState.pageModeEnabled &&
-    appState.pagePreset &&
     !exportingFrame &&
+    !cfg.exportSelectionOnly &&
     cfg.x == null &&
     cfg.y == null
-  ) {
-    const dims = getPageDimensions(
-      appState.pagePreset,
-      appState.pageOrientation,
-    );
-    if (dims) {
-      x = -dims.width / 2;
-      y = -dims.height / 2;
-      width = dims.width;
-      height = dims.height;
-      cfg.padding = 0;
-      cfg.fit = "none";
-    }
+      ? getPageDimensions(appState.pagePreset, appState.pageOrientation)
+      : null;
+  if (pageDimensions) {
+    x = -pageDimensions.width / 2;
+    y = -pageDimensions.height / 2;
+    width = pageDimensions.width;
+    height = pageDimensions.height;
+    cfg.padding = 0;
+    cfg.fit = "none";
   }
 
   // clamp against the target being fitted into (not the content: a flat
@@ -704,9 +702,6 @@ const configExportDimension = async ({
     }
   }
 
-  x = cfg.x ?? origX;
-  y = cfg.y ?? origY;
-
   // if we switch to "content" coords, we need to offset cfg-supplied
   // coords by the x/y of content bounding box
   if (cfg.origin === "content") {
@@ -723,7 +718,7 @@ const configExportDimension = async ({
   // aspect ratio dimensions.
   // Only on the axes not pinned by `x`/`y`, so that a region gets padding on
   // all sides.
-  if (cfg.position === "center") {
+  if (!pageDimensions && cfg.position === "center") {
     if (cfg.x == null) {
       x -= width / exportScale / 2 - origWidth / 2;
     }
@@ -764,6 +759,7 @@ const configExportDimension = async ({
     exportWidth,
     exportHeight,
     exportScale,
+    pageDimensions,
     x,
     y,
     elementsForRender,
@@ -795,6 +791,7 @@ const exportToCanvas = async ({
     exportWidth,
     exportHeight,
     exportScale,
+    pageDimensions,
     x,
     y,
     elementsForRender,
@@ -851,6 +848,7 @@ const exportToCanvas = async ({
     renderConfig: {
       canvasBackgroundColor: backgroundColor,
       clipToFrame: cfg.exportingFrame ?? null,
+      clipToPage: pageDimensions,
       imageCache,
       renderGrid: false,
       isExporting: true,
@@ -871,6 +869,7 @@ const exportToCanvas = async ({
 
 type ExportToSvgConfig = Pick<
   ExportSceneBaseConfig,
+  | "exportSelectionOnly"
   | "canvasBackgroundColor"
   | "padding"
   | "theme"
@@ -917,6 +916,7 @@ const exportToSvg = async ({
     exportWidth,
     exportHeight,
     exportScale,
+    pageDimensions,
     x,
     y,
     elementsForRender,
@@ -942,10 +942,15 @@ const exportToSvg = async ({
   svgRoot.setAttribute("xmlns", SVG_NS);
   svgRoot.setAttribute(
     "viewBox",
-    `0 0 ${exportWidth / exportScale} ${exportHeight / exportScale}`,
+    pageDimensions
+      ? `0 0 ${pageDimensions.width} ${pageDimensions.height}`
+      : `0 0 ${exportWidth / exportScale} ${exportHeight / exportScale}`,
   );
   svgRoot.setAttribute("width", `${exportWidth}`);
   svgRoot.setAttribute("height", `${exportHeight}`);
+  if (pageDimensions) {
+    svgRoot.setAttribute("overflow", "hidden");
+  }
 
   const defsElement = svgRoot.ownerDocument.createElementNS(SVG_NS, "defs");
 
@@ -973,7 +978,20 @@ const exportToSvg = async ({
         // keeps the ids stable. But it also requires that the exportToSvg is
         // being supplied with only the elements that we're exporting, and
         // no extra.
-        payload: serializeAsJSON(elements, appState, data.files || {}, "local"),
+        payload: serializeAsJSON(
+          elements,
+          {
+            ...appState,
+            // Preserve supplied scene settings without embedding defaults that
+            // were synthesized solely for rendering.
+            pagePreset: data.appState?.pagePreset,
+            pageOrientation: data.appState?.pageOrientation,
+            pageModeEnabled: data.appState?.pageModeEnabled,
+            fonts: data.appState?.fonts,
+          },
+          data.files || {},
+          "local",
+        ),
       });
     } catch (error: any) {
       console.error(error);

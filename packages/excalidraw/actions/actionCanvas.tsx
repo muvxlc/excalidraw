@@ -466,6 +466,10 @@ export const actionChangePagePreset = register<{
         pagePreset: value.preset,
         pageModeEnabled: value.preset !== null,
         pageOrientation: nextOrientation,
+        exportScale:
+          value.preset !== null && !appState.pageModeEnabled
+            ? 1
+            : appState.exportScale,
         scrollX,
         scrollY,
       },
