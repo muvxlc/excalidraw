@@ -308,6 +308,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
 
     if (
       this.isCollaborating() &&
+      this.hasRoomScene &&
       (this.fileManager.shouldPreventUnload(syncableElements) ||
         !isSavedToFirebase(
           this.portal,
@@ -334,7 +335,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   ) => {
     const socket = this.portal.socket;
     const pageSetup = this.getRoomPageSetup();
-    if (!socket || !pageSetup) {
+    if (!this.hasRoomScene || !socket || !pageSetup) {
       return;
     }
     syncableElements = cloneJSON(syncableElements);
@@ -502,7 +503,8 @@ class Collab extends PureComponent<CollabProps, CollabState> {
 
   private fallbackInitializationHandler: null | (() => any) = null;
   // The socket can be ready to send after a fallback that found no scene.
-  private hasRoomScene = false;
+  // Socket readiness after a fallback does not imply a full room scene.
+  hasRoomScene = false;
 
   startCollaboration = async (
     existingRoomLinkData: null | { roomId: string; roomKey: string },
@@ -804,7 +806,9 @@ class Collab extends PureComponent<CollabProps, CollabState> {
         this.recordLocalPageSetup();
       }
       this.portal.socketInitialized = true;
-      this.queueSaveToFirebase();
+      if (this.hasRoomScene) {
+        this.queueSaveToFirebase();
+      }
     }
     return null;
   };
@@ -1056,7 +1060,11 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   };
 
   broadcastElements = (elements: readonly OrderedExcalidrawElement[]) => {
-    if (!this.portal.isOpen() || !this.portal.socket?.id) {
+    if (
+      !this.hasRoomScene ||
+      !this.portal.isOpen() ||
+      !this.portal.socket?.id
+    ) {
       return;
     }
     const pageChanged = this.recordLocalPageSetup();
@@ -1074,7 +1082,9 @@ class Collab extends PureComponent<CollabProps, CollabState> {
 
   syncElements = (elements: readonly OrderedExcalidrawElement[]) => {
     this.broadcastElements(elements);
-    this.queueSaveToFirebase();
+    if (this.hasRoomScene) {
+      this.queueSaveToFirebase();
+    }
   };
 
   queueBroadcastAllElements = throttle(() => {

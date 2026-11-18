@@ -8,7 +8,7 @@ import {
 import { syncInvalidIndices } from "@excalidraw/element";
 import { API } from "@excalidraw/excalidraw/tests/helpers/api";
 import { act, render, waitFor } from "@excalidraw/excalidraw/tests/test-utils";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 
 import { StoreIncrement } from "@excalidraw/element";
 
@@ -23,7 +23,7 @@ import { Bytes } from "firebase/firestore";
 import type { DurableIncrement, EphemeralIncrement } from "@excalidraw/element";
 import type { AppState } from "@excalidraw/excalidraw/types";
 
-import { WS_SUBTYPES } from "../app_constants";
+import { WS_EVENTS, WS_SUBTYPES } from "../app_constants";
 import { getSyncableElements } from "../data";
 
 import ExcalidrawApp from "../App";
@@ -39,6 +39,7 @@ const firestoreFixture = vi.hoisted(() => ({
 }));
 
 const socketListeners = vi.hoisted(() => ({
+  emit: vi.fn(),
   on: vi.fn<
     (event: string, callback: (...args: unknown[]) => unknown) => void
   >(),
@@ -46,6 +47,8 @@ const socketListeners = vi.hoisted(() => ({
     (event: string, callback: (...args: unknown[]) => unknown) => void
   >(),
 }));
+
+const saveRoom = vi.hoisted(() => vi.fn(async () => null));
 
 vi.mock("firebase/app", () => ({ initializeApp: () => ({}) }));
 vi.mock("firebase/firestore", async (importOriginal) => {
@@ -135,6 +138,7 @@ describe("collaboration page setup", () => {
     } as unknown as typeof client.excalidrawAPI;
     client.portal.open(socket, room.roomId, room.roomKey);
     client.portal.socketInitialized = true;
+    client.hasRoomScene = true;
     client.portal.queueFileUpload = Object.assign(async () => {}, {
       cancel: () => {},
       flush: async () => {},
@@ -337,6 +341,98 @@ describe("collaboration page setup", () => {
       unmount();
     }
   });
+
+  it("only sends INIT and saves the room once hydrated after an empty fallback", async () => {
+    socketListeners.on.mockClear();
+    socketListeners.once.mockClear();
+    const { unmount } = await render(<ExcalidrawApp />);
+    const client = window.collab;
+    const broadcast = vi.spyOn(client.portal, "broadcastScene");
+    const join = async () => {
+      const listener = socketListeners.on.mock.calls.find(
+        ([event]) => event === "new-user",
+      );
+      if (!listener) {
+        throw new Error("Missing new-user listener");
+      }
+      socketListeners.emit.mockClear();
+      broadcast.mockClear();
+      await listener[1]("next-peer");
+      await Promise.all(broadcast.mock.results.map(({ value }) => value));
+      return socketListeners.emit.mock.calls.filter(
+        ([event]) => event === WS_EVENTS.SERVER,
+      );
+    };
+    try {
+      saveRoom.mockClear();
+      await act(async () => {
+        const joined = client.startCollaboration(room);
+        const fallback = await waitFor(() => {
+          const listener = socketListeners.once.mock.calls.find(
+            ([event]) => event === "connect_error",
+          );
+          if (!listener) {
+            throw new Error("Missing connection fallback listener");
+          }
+          return listener[1];
+        });
+        fallback();
+        expect(await joined).toBeNull();
+      });
+      expect
+        .soft(await join(), "unhydrated peer emits no snapshot")
+        .toEqual([]);
+      await act(async () => client.queueSaveToFirebase.flush());
+      expect
+        .soft(saveRoom, "empty fallback does not save")
+        .not.toHaveBeenCalled();
+
+      const listener = socketListeners.on.mock.calls.find(
+        ([event]) => event === "client-broadcast",
+      );
+      if (!listener) {
+        throw new Error("Missing room broadcast listener");
+      }
+      const payload = { elements, pageSetup: revision(a5, 10, "peer") };
+      const { encryptedBuffer, iv } = await encryptData(
+        room.roomKey,
+        new TextEncoder().encode(
+          JSON.stringify({ type: WS_SUBTYPES.INIT, payload }),
+        ),
+      );
+      await act(async () => {
+        await listener[1](encryptedBuffer, iv);
+      });
+
+      const sent = await join();
+      expect(sent).toHaveLength(1);
+      const [, , encrypted, sentIv] = sent[0];
+      const message = JSON.parse(
+        new TextDecoder().decode(
+          await decryptData(sentIv, encrypted, room.roomKey),
+        ),
+      );
+      expect(message).toMatchObject({
+        type: WS_SUBTYPES.INIT,
+        payload: {
+          elements: [{ id: "room-element" }],
+          pageSetup: payload.pageSetup,
+        },
+      });
+      await act(async () => client.queueSaveToFirebase.flush());
+      expect(saveRoom).toHaveBeenCalledTimes(1);
+      expect(saveRoom).toHaveBeenCalledWith(
+        client.portal,
+        [expect.objectContaining({ id: "room-element" })],
+        expect.objectContaining(a5),
+        payload.pageSetup,
+      );
+    } finally {
+      broadcast.mockRestore();
+      act(() => client.stopCollaboration(false));
+      unmount();
+    }
+  });
 });
 
 Object.defineProperty(window, "crypto", {
@@ -352,7 +448,6 @@ Object.defineProperty(window, "crypto", {
 
 vi.mock("../../excalidraw-app/data/firebase.ts", () => {
   const loadFromFirebase = async () => null;
-  const saveToFirebase = () => {};
   const isSavedToFirebase = () => true;
   const loadFilesFromFirebase = async () => ({
     loadedFiles: [],
@@ -365,7 +460,7 @@ vi.mock("../../excalidraw-app/data/firebase.ts", () => {
 
   return {
     loadFromFirebase,
-    saveToFirebase,
+    saveToFirebase: saveRoom,
     isSavedToFirebase,
     loadFilesFromFirebase,
     saveFilesToFirebase,
@@ -380,7 +475,7 @@ vi.mock("socket.io-client", () => {
         on: socketListeners.on,
         once: socketListeners.once,
         off: () => {},
-        emit: () => {},
+        emit: socketListeners.emit,
       };
     },
   };
