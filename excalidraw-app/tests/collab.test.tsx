@@ -23,6 +23,7 @@ import { Bytes } from "firebase/firestore";
 import type { DurableIncrement, EphemeralIncrement } from "@excalidraw/element";
 import type { AppState } from "@excalidraw/excalidraw/types";
 
+import { WS_SUBTYPES } from "../app_constants";
 import { getSyncableElements } from "../data";
 
 import ExcalidrawApp from "../App";
@@ -35,6 +36,15 @@ const { h } = window;
 const firestoreFixture = vi.hoisted(() => ({
   document: undefined as unknown,
   writes: 0,
+}));
+
+const socketListeners = vi.hoisted(() => ({
+  on: vi.fn<
+    (event: string, callback: (...args: unknown[]) => unknown) => void
+  >(),
+  once: vi.fn<
+    (event: string, callback: (...args: unknown[]) => unknown) => void
+  >(),
 }));
 
 vi.mock("firebase/app", () => ({ initializeApp: () => ({}) }));
@@ -266,6 +276,67 @@ describe("collaboration page setup", () => {
     expect(loaded?.pageSetup.settings).toEqual(defaults);
     expect(loaded?.elements[0]).toMatchObject({ id: "room-element" });
   });
+
+  it("hydrates elements and page setup from the first INIT after an empty fallback", async () => {
+    const receive = async (
+      snapshotElements: typeof elements,
+      pageSetup: ReturnType<typeof revision>,
+    ) => {
+      const { encryptedBuffer, iv } = await encryptData(
+        room.roomKey,
+        new TextEncoder().encode(
+          JSON.stringify({
+            type: WS_SUBTYPES.INIT,
+            payload: { elements: snapshotElements, pageSetup },
+          }),
+        ),
+      );
+      const subscription = socketListeners.on.mock.calls.find(
+        ([event]) => event === "client-broadcast",
+      );
+      if (!subscription) {
+        throw new Error("Missing room broadcast listener");
+      }
+      await act(async () => {
+        await subscription[1](encryptedBuffer, iv);
+      });
+    };
+
+    socketListeners.on.mockClear();
+    socketListeners.once.mockClear();
+    const { unmount } = await render(<ExcalidrawApp />);
+    try {
+      await act(async () => {
+        const joined = window.collab.startCollaboration(room);
+        const [, fallback] = await waitFor(() => {
+          const subscription = socketListeners.once.mock.calls.find(
+            ([event]) => event === "connect_error",
+          );
+          if (!subscription) {
+            throw new Error("Missing connection fallback listener");
+          }
+          return subscription;
+        });
+        fallback();
+        expect(await joined).toBeNull();
+      });
+      expect(h.elements).toEqual([]);
+
+      await receive(elements, revision(a5, 10, "peer"));
+      expect(h.state).toMatchObject(a5);
+      expect(h.elements).toMatchObject([{ id: "room-element" }]);
+
+      const staleElements = syncInvalidIndices([
+        API.createElement({ type: "rectangle", width: 50, height: 50 }),
+      ]);
+      await receive(staleElements, revision(defaults, 9, "peer"));
+      expect(h.state).toMatchObject(a5);
+      expect(h.elements).toMatchObject([{ id: "room-element" }]);
+    } finally {
+      act(() => window.collab.stopCollaboration(false));
+      unmount();
+    }
+  });
 });
 
 Object.defineProperty(window, "crypto", {
@@ -306,8 +377,8 @@ vi.mock("socket.io-client", () => {
     default: () => {
       return {
         close: () => {},
-        on: () => {},
-        once: () => {},
+        on: socketListeners.on,
+        once: socketListeners.once,
         off: () => {},
         emit: () => {},
       };

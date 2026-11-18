@@ -432,7 +432,9 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   };
 
   private destroySocketClient = (opts?: { isUnload: boolean }) => {
+    clearTimeout(this.socketInitializationTimer);
     this.lastBroadcastedOrReceivedSceneVersion = -1;
+    this.hasRoomScene = false;
     this.roomPageSetup = null;
     this.portal.close();
     this.fileManager.reset();
@@ -499,6 +501,8 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   };
 
   private fallbackInitializationHandler: null | (() => any) = null;
+  // The socket can be ready to send after a fallback that found no scene.
+  private hasRoomScene = false;
 
   startCollaboration = async (
     existingRoomLinkData: null | { roomId: string; roomKey: string },
@@ -571,6 +575,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       // when joining existing room, don't merge it with current scene data
       this.excalidrawAPI.resetScene();
     } else {
+      this.hasRoomScene = true;
       const elements = this.excalidrawAPI.getSceneElements().map((element) => {
         if (isImageElement(element) && element.status === "saved") {
           return newElementWith(element, { status: "pending" });
@@ -618,11 +623,11 @@ class Collab extends PureComponent<CollabProps, CollabState> {
           case WS_SUBTYPES.INVALID_RESPONSE:
             return;
           case WS_SUBTYPES.INIT: {
-            const isInitial = !this.portal.socketInitialized;
             this.applyRemotePageSettings(
               decryptedData.payload.pageSetup ?? LEGACY_ROOM_PAGE_SETUP,
             );
-            if (isInitial) {
+            if (!this.hasRoomScene) {
+              this.hasRoomScene = true;
               this.initializeRoom({ fetchScene: false });
               const reconciledElements = this._reconcileElements(
                 toBrandedType<readonly RemoteExcalidrawElement[]>(
@@ -768,13 +773,14 @@ class Collab extends PureComponent<CollabProps, CollabState> {
           roomLinkData.roomKey,
           socket,
         );
-        if (this.portal.socket !== socket) {
+        if (this.portal.socket !== socket || this.hasRoomScene) {
           return null;
         }
         this.applyRemotePageSettings(
           scene?.pageSetup ?? LEGACY_ROOM_PAGE_SETUP,
         );
         if (scene) {
+          this.hasRoomScene = true;
           return {
             elements: this._reconcileElements(
               toBrandedType<readonly RemoteExcalidrawElement[]>(scene.elements),
@@ -785,7 +791,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
         }
       } catch (error) {
         console.error(error);
-        if (this.portal.socket === socket) {
+        if (this.portal.socket === socket && !this.hasRoomScene) {
           this.applyRemotePageSettings(LEGACY_ROOM_PAGE_SETUP);
         }
       } finally {
