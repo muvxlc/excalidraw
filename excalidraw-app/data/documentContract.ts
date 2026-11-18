@@ -137,7 +137,13 @@ export const getDocumentSaveStatus = (
       .map((assetRef) => assetRef.assetId),
   );
   return acknowledgement.sceneCommitted &&
-    metadata.assetRefs.every((assetRef) => committedIds.has(assetRef.assetId))
+    metadata.assetRefs.every(
+      // a required ref from another owner or document is never durably
+      // acknowledged, even when a same-id receipt exists in this scope
+      (assetRef) =>
+        isDocumentAsset(metadata, assetRef) &&
+        committedIds.has(assetRef.assetId),
+    )
     ? { kind: "saved" }
     : { kind: "dirty", retainLocalRecovery: true };
 };

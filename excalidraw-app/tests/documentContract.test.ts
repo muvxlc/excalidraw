@@ -153,6 +153,15 @@ describe("document save acknowledgement", () => {
     ).toStrictEqual({ kind: "saved" });
   });
 
+  it("keeps local recovery when a required asset belongs to another document", () => {
+    expect(
+      getDocumentSaveStatus(
+        { ...metadata, assetRefs: [assetA, assetB] },
+        { sceneCommitted: true, committedAssets: [assetA, assetB] },
+      ),
+    ).toStrictEqual({ kind: "dirty", retainLocalRecovery: true });
+  });
+
   it.each([
     ["missing scene commit", false, [assetA, secondAssetA]],
     ["missing asset commit", true, [secondAssetA]],
