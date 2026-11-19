@@ -26,3 +26,29 @@ it("clears a callback with no pending session and keeps the editor signed out", 
     stop();
   }
 });
+
+it.each([
+  { issuer: undefined, clientId: undefined },
+  { issuer: "", clientId: "" },
+  { issuer: "not a URL", clientId: "test-client" },
+  { issuer: "http://issuer.example.test", clientId: "test-client" },
+  { issuer: "https://issuer.example.test/?q=1", clientId: "test-client" },
+])(
+  "keeps account auth disabled with unusable issuer $issuer",
+  async ({ issuer, clientId }) => {
+    vi.resetModules();
+    vi.stubEnv("VITE_APP_OIDC_ISSUER", issuer);
+    vi.stubEnv("VITE_APP_OIDC_CLIENT_ID", clientId);
+
+    const { oidcEnabled, startAuthSession } = await import("../auth");
+    const setUser = vi.fn();
+    const stop = startAuthSession(setUser);
+
+    try {
+      expect(oidcEnabled).toBe(false);
+      expect(setUser).toHaveBeenLastCalledWith(null);
+    } finally {
+      stop();
+    }
+  },
+);

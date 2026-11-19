@@ -3,19 +3,21 @@ import { z } from "zod";
 
 const config = z
   .object({
-    authority: z.url().refine((value) => {
-      const url = new URL(value);
-      return (
-        !url.username &&
-        !url.password &&
-        !url.search &&
-        !url.hash &&
-        (url.protocol === "https:" ||
-          (import.meta.env.DEV &&
-            url.protocol === "http:" &&
-            ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
-      );
-    }),
+    authority: z.url().pipe(
+      z.string().refine((value) => {
+        const url = new URL(value);
+        return (
+          !url.username &&
+          !url.password &&
+          !url.search &&
+          !url.hash &&
+          (url.protocol === "https:" ||
+            (import.meta.env.DEV &&
+              url.protocol === "http:" &&
+              ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
+        );
+      }),
+    ),
     client_id: z.string().trim().min(1),
   })
   .safeParse({

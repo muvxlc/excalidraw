@@ -11,6 +11,8 @@ import {
   signOutOfAccount,
 } from "../auth";
 
+import styles from "./AccountMenu.module.scss";
+
 export const AccountMenu = () => {
   const user = useAtomValue(authUserAtom);
   const ready = useAtomValue(authReadyAtom);
@@ -21,6 +23,7 @@ export const AccountMenu = () => {
   return (
     <>
       <MainMenu.Item
+        className={styles.action}
         icon={loginIcon}
         disabled={!ready}
         title={account || undefined}
