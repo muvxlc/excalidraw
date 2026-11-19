@@ -24,6 +24,8 @@ const waitForDatabase = (containerId: string) => {
         "exec",
         containerId,
         "pg_isready",
+        "-h",
+        "127.0.0.1",
         "-U",
         "postgres",
         "-d",
@@ -42,31 +44,48 @@ export const startEmptyDatabase = async (migrate = true) => {
     "run",
     "--rm",
     "-d",
-    "-P",
+    "-p",
+    "127.0.0.1::5432",
     "-e",
     "POSTGRES_PASSWORD=test",
     "-e",
     "POSTGRES_DB=excalidraw",
     "postgres:16-alpine",
   );
-  waitForDatabase(containerId);
-  const port = Number(docker("port", containerId, "5432/tcp").split(":").pop());
-  const pool: Pool = createPool(
-    `postgresql://postgres:test@127.0.0.1:${port}/excalidraw`,
-  );
-  const applied = migrate ? await applyMigrations(pool) : [];
+  let pool: Pool | undefined;
+  try {
+    waitForDatabase(containerId);
+    const port = Number(
+      docker("port", containerId, "5432/tcp").split(":").pop(),
+    );
+    const database = createPool(
+      `postgresql://postgres:test@127.0.0.1:${port}/excalidraw`,
+    );
+    pool = database;
+    const applied = migrate ? await applyMigrations(database) : [];
 
-  return {
-    pool,
-    applied,
-    stop: async () => {
-      await pool.end();
+    return {
+      pool: database,
+      applied,
+      stop: async () => {
+        try {
+          await database.end();
+        } finally {
+          docker("stop", containerId);
+        }
+      },
+      reset: async () => {
+        await database.query(
+          "truncate admins, audit, documents, room_scenes, room_files restart identity cascade",
+        );
+      },
+    };
+  } catch (error) {
+    try {
+      await pool?.end();
+    } finally {
       docker("stop", containerId);
-    },
-    reset: async () => {
-      await pool.query(
-        "truncate admins, audit, documents, room_scenes, room_files restart identity cascade",
-      );
-    },
-  };
+    }
+    throw error;
+  }
 };

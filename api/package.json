@@ -11,7 +11,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "pg": "^8.13.0"
+    "@aws-sdk/client-s3": "^3.1172.0",
+    "@aws-sdk/s3-request-presigner": "^3.1172.0",
+    "pg": "^8.13.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/pg": "^8.11.10",

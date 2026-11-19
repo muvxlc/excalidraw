@@ -1,3 +1,6 @@
+import { handleDocument } from "./documents.ts";
+
+import type { DocumentAssets } from "./documentAssets.ts";
 import type { Pool } from "pg";
 
 export type ApiRequest = {
@@ -17,6 +20,7 @@ export type ApiDeps = {
   readonly pool: Pool;
   readonly verifyToken: (idToken: string) => Promise<{ readonly uid: string }>;
   readonly bootstrapToken: string;
+  readonly documentAssets?: DocumentAssets;
 };
 
 const unauthorized = (): ApiResponse => ({
@@ -143,6 +147,10 @@ export const handleRequest = async (
   }
   if (!uid) {
     return unauthorized();
+  }
+
+  if (request.path.startsWith("/documents/")) {
+    return handleDocument(request, deps, uid);
   }
 
   if (request.method === "GET" && request.path === "/me") {

@@ -10,6 +10,7 @@ export default defineConfig({
       "excalidraw-app/tests/auth-session.test.ts",
       "api/tests/api-routes.test.ts",
       "api/tests/db-migration.test.ts",
+      "api/tests/documents.test.ts",
       "api/tests/verify-token.test.ts",
     ],
     environment: "node",
