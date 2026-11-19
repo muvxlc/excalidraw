@@ -6,6 +6,7 @@ afterEach(() => {
 });
 
 it("clears a callback with no pending session and keeps the editor signed out", async () => {
+  vi.resetModules();
   vi.stubEnv("VITE_APP_OIDC_ISSUER", "https://issuer.example.test");
   vi.stubEnv("VITE_APP_OIDC_CLIENT_ID", "test-client");
   window.history.replaceState(null, "", "/auth/callback?error=access_denied");
