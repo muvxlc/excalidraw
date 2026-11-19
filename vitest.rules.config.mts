@@ -9,6 +9,7 @@ export default defineConfig({
       "excalidraw-app/tests/firebase-access.test.ts",
       "excalidraw-app/tests/auth-session.test.ts",
       "api/tests/admin-bootstrap.test.ts",
+      "api/tests/db-migration.test.ts",
     ],
     environment: "node",
     globals: true,
