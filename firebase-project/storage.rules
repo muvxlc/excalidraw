@@ -1,11 +1,24 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    match /{files}/rooms/{room}/{file} {
-    	allow get, write: if true;
+    function isSelf(uid) {
+      return request.auth != null && request.auth.uid == uid;
     }
-    match /{files}/shareLinks/{shareLink}/{file} {
-    	allow get, write: if true;
+
+    // Legacy anonymous room and share-link files. Paths are capabilities;
+    // the payload is encrypted client-side and the rules cannot see the
+    // room key (see firestore.rules).
+    match /files/rooms/{roomId}/{file} {
+      allow get, write: if true;
+    }
+
+    match /files/shareLinks/{shareLink}/{file} {
+      allow get, write: if true;
+    }
+
+    // Account document assets: owner-only, never anonymous.
+    match /users/{uid}/documents/{documentId}/assets/{assetId} {
+      allow read, write: if isSelf(uid);
     }
   }
 }

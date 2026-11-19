@@ -74,6 +74,13 @@ export default defineConfig({
   },
   //@ts-ignore
   test: {
+    // Firebase rules tests need a node environment and the emulators; they
+    // run through `vitest.rules.config.mts` instead of this browser suite.
+    exclude: [
+      "**/node_modules/**",
+      "**/dist/**",
+      "excalidraw-app/tests/firebase-access.test.ts",
+    ],
     // Since hooks are running in stack in v2, which means all hooks run serially whereas
     // we need to run them in parallel
     sequence: {

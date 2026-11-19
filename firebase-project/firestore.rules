@@ -1,10 +1,43 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
+    // Legacy anonymous collaboration rooms (`scenes/{roomId}` holds AES
+    // ciphertext). The room key lives only in the URL fragment
+    // (#room=<id>,<key>) and never reaches Firestore, so this match is
+    // path-only by design: anyone who knows the room id can overwrite the
+    // ciphertext. Accepted risk; the content stays protected by client-side
+    // E2EE. `list` stays closed because the room id is the only capability
+    // the client holds.
+    match /scenes/{roomId} {
       allow get, write: if true;
-      // never set this to true, otherwise anyone can delete anyone else's drawing.
       allow list: if false;
+    }
+
+    function isSelf(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    // Account profile: owner-only.
+    match /users/{uid} {
+      allow read, write: if isSelf(uid);
+    }
+
+    // Account documents are owner-only and never E2EE. A document may not
+    // claim a foreign ownerUid. No subcollection rule is declared: `{rest=**}`
+    // would also match the document itself and bypass the ownerUid check.
+    match /users/{uid}/documents/{documentId} {
+      allow read, delete: if isSelf(uid);
+      allow create, update: if isSelf(uid)
+        && request.resource.data.ownerUid == uid;
+    }
+
+    // Written only by the trusted server; the Admin SDK bypasses rules.
+    match /audit/{entryId} {
+      allow read, write: if false;
+    }
+
+    match /admins/{uid} {
+      allow read, write: if false;
     }
   }
 }
