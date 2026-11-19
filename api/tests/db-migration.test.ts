@@ -43,7 +43,7 @@ describeWithDocker("postgres migrations", () => {
     );
   });
 
-  it("stores documents with an immutable primary key and default asset refs", async () => {
+  it("stores default asset refs and rejects duplicate IDs for the same owner", async () => {
     await pool.query(
       `insert into documents (id, owner_uid, title, revision, updated_at, scene)
        values ('doc-1', 'userA', 'owned', 0, 1700000000000, '{}'::jsonb)`,
@@ -55,8 +55,8 @@ describeWithDocker("postgres migrations", () => {
     await expect(
       pool.query(
         `insert into documents (id, owner_uid, title, revision, updated_at, scene)
-         values ('doc-1', 'userB', 'dup', 0, 1, '{}'::jsonb)`,
+         values ('doc-1', 'userA', 'dup', 0, 1, '{}'::jsonb)`,
       ),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: "23505" });
   });
 });

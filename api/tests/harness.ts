@@ -13,8 +13,8 @@ export const dockerAvailable = (() => {
   }
 })();
 
-const docker = (...args: string[]) =>
-  execFileSync("docker", args, { encoding: "utf8" }).trim();
+export const docker = (...args: string[]) =>
+  execFileSync("docker", args, { encoding: "utf8", timeout: 15_000 }).trim();
 
 const waitForDatabase = (containerId: string) => {
   const deadline = Date.now() + 60_000;
@@ -43,6 +43,7 @@ export const startEmptyDatabase = async (migrate = true) => {
   const containerId = docker(
     "run",
     "--rm",
+    "--pull=never",
     "-d",
     "-p",
     "127.0.0.1::5432",

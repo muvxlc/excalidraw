@@ -140,7 +140,7 @@ export const handleDocument = async (
     const created = await deps.pool.query<{ revision: number }>(
       `insert into documents (id, owner_uid, revision, title, updated_at, scene, asset_refs)
        values ($1, $2, $3::integer + 1, $4, $5, $6, $7)
-       on conflict (id) do nothing returning revision`,
+       on conflict (owner_uid, id) do nothing returning revision`,
       values,
     );
     if (created.rows[0]) {
