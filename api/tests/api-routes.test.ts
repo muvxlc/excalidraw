@@ -1,0 +1,175 @@
+// @vitest-environment node
+import { handleRequest } from "../src/app.ts";
+
+import { dockerAvailable, startEmptyDatabase } from "./harness.ts";
+
+import type { Pool } from "pg";
+
+const BOOTSTRAP_TOKEN = "test-bootstrap-token";
+
+const deps = (pool: Pool) => ({
+  pool,
+  verifyToken: async (token: string) => {
+    if (!token.startsWith("uid:")) {
+      throw new Error("invalid token");
+    }
+    return { uid: token.slice(4) };
+  },
+  bootstrapToken: BOOTSTRAP_TOKEN,
+});
+
+const describeWithDocker = dockerAvailable ? describe : describe.skip;
+
+describeWithDocker("trusted api", () => {
+  let pool: Pool;
+  let reset: () => Promise<void>;
+  let stop: () => Promise<void>;
+
+  beforeAll(async () => {
+    const database = await startEmptyDatabase();
+    pool = database.pool;
+    reset = database.reset;
+    stop = database.stop;
+  }, 120_000);
+
+  afterAll(async () => {
+    await stop?.();
+  }, 60_000);
+
+  beforeEach(async () => {
+    await reset();
+  });
+
+  it("serves health without credentials and rejects unauthenticated identity reads", async () => {
+    const health = await handleRequest(
+      { method: "GET", path: "/health" },
+      deps(pool),
+    );
+    expect(health).toEqual({ status: 200, body: { ok: true } });
+
+    const anonymous = await handleRequest(
+      { method: "GET", path: "/me" },
+      deps(pool),
+    );
+    expect(anonymous.status).toBe(401);
+
+    const payload = await handleRequest(
+      { method: "GET", path: "/me", authorization: "Bearer uid:userA" },
+      deps(pool),
+    );
+    expect(payload).toEqual({
+      status: 200,
+      body: { uid: "userA", isAdmin: false },
+    });
+  });
+
+  it("bootstraps exactly one admin with an audit record and refuses later attempts", async () => {
+    const withoutToken = await handleRequest(
+      {
+        method: "POST",
+        path: "/admin/bootstrap",
+        authorization: "Bearer uid:operator",
+      },
+      deps(pool),
+    );
+    expect(withoutToken).toEqual({
+      status: 403,
+      body: { code: "bootstrap-token-required" },
+    });
+
+    const bootstrapped = await handleRequest(
+      {
+        method: "POST",
+        path: "/admin/bootstrap",
+        authorization: "Bearer uid:operator",
+        bootstrapToken: BOOTSTRAP_TOKEN,
+      },
+      deps(pool),
+    );
+    expect(bootstrapped.status).toBe(201);
+
+    const audit = await pool.query<{ actor: string; action: string }>(
+      "select actor, action from audit",
+    );
+    expect(audit.rows).toEqual([
+      { actor: "operator", action: "bootstrap-admin" },
+    ]);
+
+    const repeated = await handleRequest(
+      {
+        method: "POST",
+        path: "/admin/bootstrap",
+        authorization: "Bearer uid:intruder",
+        bootstrapToken: BOOTSTRAP_TOKEN,
+      },
+      deps(pool),
+    );
+    expect(repeated).toEqual({
+      status: 403,
+      body: { code: "already-bootstrapped" },
+    });
+
+    const me = await handleRequest(
+      { method: "GET", path: "/me", authorization: "Bearer uid:operator" },
+      deps(pool),
+    );
+    expect(me.body).toEqual({ uid: "operator", isAdmin: true });
+  });
+
+  it("round-trips encrypted room payloads without authentication and without listing", async () => {
+    const iv = Buffer.from([1, 2, 3, 4]).toString("base64");
+    const ciphertext = Buffer.from("cipher-text-bytes").toString("base64");
+
+    const missing = await handleRequest(
+      { method: "GET", path: "/rooms/room-1" },
+      deps(pool),
+    );
+    expect(missing.status).toBe(404);
+
+    const put = await handleRequest(
+      {
+        method: "PUT",
+        path: "/rooms/room-1",
+        body: { sceneVersion: 3, iv, ciphertext, pageSetup: { preset: "a4" } },
+      },
+      deps(pool),
+    );
+    expect(put.status).toBe(204);
+
+    const read = await handleRequest(
+      { method: "GET", path: "/rooms/room-1" },
+      deps(pool),
+    );
+    expect(read.body).toEqual({
+      sceneVersion: 3,
+      iv,
+      ciphertext,
+      pageSetup: { preset: "a4" },
+    });
+
+    const overwrite = await handleRequest(
+      {
+        method: "PUT",
+        path: "/rooms/room-1",
+        body: { sceneVersion: 4, iv, ciphertext },
+      },
+      deps(pool),
+    );
+    expect(overwrite.status).toBe(204);
+
+    const invalid = await handleRequest(
+      { method: "PUT", path: "/rooms/room-2", body: { sceneVersion: -1 } },
+      deps(pool),
+    );
+    expect(invalid).toEqual({
+      status: 400,
+      body: { code: "invalid-room-payload" },
+    });
+
+    const list = await handleRequest(
+      { method: "GET", path: "/rooms" },
+      deps(pool),
+    );
+    expect(list.status).toBe(401);
+  });
+});
