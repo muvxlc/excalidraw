@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { onIdTokenChanged } from "firebase/auth";
 
-import type { AuthUser } from "../auth";
+import type { AuthUser } from "../auth/firebase-legacy";
 
 const authEmulatorHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
 
@@ -23,7 +23,7 @@ const seedUser = async (email: string, password: string) => {
 const describeWithEmulators = authEmulatorHost ? describe : describe.skip;
 
 describeWithEmulators("account auth session", () => {
-  let authModule: typeof import("../auth");
+  let authModule: typeof import("../auth/firebase-legacy");
 
   beforeAll(async () => {
     Object.assign(import.meta.env, {
@@ -33,7 +33,7 @@ describeWithEmulators("account auth session", () => {
       }),
       VITE_APP_FIREBASE_AUTH_EMULATOR_HOST: authEmulatorHost,
     });
-    authModule = await import("../auth");
+    authModule = await import("../auth/firebase-legacy");
   });
 
   it("signs in a seeded account and clears the identity on sign-out", async () => {

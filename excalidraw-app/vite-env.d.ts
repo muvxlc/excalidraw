@@ -16,6 +16,9 @@ interface ImportMetaEnv {
   VITE_APP_AI_BACKEND: string;
 
   VITE_APP_FIREBASE_CONFIG: string;
+  readonly VITE_APP_OIDC_ISSUER?: string;
+  readonly VITE_APP_OIDC_CLIENT_ID?: string;
+  readonly BASE_URL: string;
 
   // whether to disable live reload / HMR. Usuaully what you want to do when
   // debugging Service Workers.
