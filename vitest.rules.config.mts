@@ -1,8 +1,15 @@
 import { defineConfig } from "vitest/config";
 
+import baseConfig from "./vitest.config.mts";
+
 export default defineConfig({
+  resolve: baseConfig.resolve,
   test: {
-    include: ["excalidraw-app/tests/firebase-access.test.ts"],
+    include: [
+      "excalidraw-app/tests/firebase-access.test.ts",
+      "excalidraw-app/tests/auth-session.test.ts",
+      "api/tests/admin-bootstrap.test.ts",
+    ],
     environment: "node",
     globals: true,
   },

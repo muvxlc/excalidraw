@@ -80,6 +80,8 @@ export default defineConfig({
       "**/node_modules/**",
       "**/dist/**",
       "excalidraw-app/tests/firebase-access.test.ts",
+      "excalidraw-app/tests/auth-session.test.ts",
+      "api/tests/**/*.test.ts",
     ],
     // Since hooks are running in stack in v2, which means all hooks run serially whereas
     // we need to run them in parallel

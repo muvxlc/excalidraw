@@ -7,7 +7,6 @@ import {
 } from "@excalidraw/excalidraw/data/encryption";
 import { restoreElements } from "@excalidraw/excalidraw/data/restore";
 import { getSceneVersion } from "@excalidraw/element";
-import { initializeApp } from "firebase/app";
 import {
   getFirestore,
   doc,
@@ -28,6 +27,8 @@ import type {
 
 import { FILE_CACHE_MAX_AGE_SEC } from "../app_constants";
 
+import { getFirebaseApp, getFirebaseConfig } from "./firebaseApp";
+
 import {
   compareRoomPageSetup,
   getCollabPageSettings,
@@ -42,39 +43,19 @@ import type { Socket } from "socket.io-client";
 // private
 // -----------------------------------------------------------------------------
 
-let FIREBASE_CONFIG: Record<string, any>;
-try {
-  FIREBASE_CONFIG = JSON.parse(import.meta.env.VITE_APP_FIREBASE_CONFIG);
-} catch (error: any) {
-  console.warn(
-    `Error JSON parsing firebase config. Supplied value: ${
-      import.meta.env.VITE_APP_FIREBASE_CONFIG
-    }`,
-  );
-  FIREBASE_CONFIG = {};
-}
-
-let firebaseApp: ReturnType<typeof initializeApp> | null = null;
 let firestore: ReturnType<typeof getFirestore> | null = null;
 let firebaseStorage: ReturnType<typeof getStorage> | null = null;
 
-const _initializeFirebase = () => {
-  if (!firebaseApp) {
-    firebaseApp = initializeApp(FIREBASE_CONFIG);
-  }
-  return firebaseApp;
-};
-
 const _getFirestore = () => {
   if (!firestore) {
-    firestore = getFirestore(_initializeFirebase());
+    firestore = getFirestore(getFirebaseApp());
   }
   return firestore;
 };
 
 const _getStorage = () => {
   if (!firebaseStorage) {
-    firebaseStorage = getStorage(_initializeFirebase());
+    firebaseStorage = getStorage(getFirebaseApp());
   }
   return firebaseStorage;
 };
@@ -285,7 +266,7 @@ export const loadFilesFromFirebase = async (
     [...new Set(filesIds)].map(async (id) => {
       try {
         const url = `https://firebasestorage.googleapis.com/v0/b/${
-          FIREBASE_CONFIG.storageBucket
+          getFirebaseConfig().storageBucket
         }/o/${encodeURIComponent(prefix.replace(/^\//, ""))}%2F${id}`;
         const response = await fetch(`${url}?alt=media`);
         if (response.status < 400) {
