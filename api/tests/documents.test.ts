@@ -36,6 +36,47 @@ describeWithDocker("owner documents", () => {
     await database?.stop();
   }, 60_000);
 
+  it("publishes only durable attachments and replays a committed save receipt", async () => {
+    const path = "/documents/with-files";
+    const assetPath = `${path}/assets/image`;
+    const payload = {
+      title: "With image",
+      baseRevision: 0,
+      scene: { elements: [{ id: "image" }] },
+      assetRefs: [
+        { ownerUid: "alice", documentId: "with-files", assetId: "image" },
+      ],
+    };
+    expect(await request("PUT", "alice", { path, body: payload })).toEqual({
+      status: 400,
+      body: { code: "missing-attachment" },
+    });
+    expect(await request("GET", "alice", { path })).toMatchObject({
+      status: 404,
+    });
+    expect(
+      await request("PUT", "alice", {
+        path: assetPath,
+        body: Buffer.from([0, 255, 1]),
+      }),
+    ).toMatchObject({ status: 204 });
+    const receipt = await request("PUT", "alice", { path, body: payload });
+    expect(receipt).toMatchObject({ status: 201, body: { revision: 1 } });
+    expect(
+      await request("PUT", "alice", {
+        path,
+        body: { ...payload, title: "Updated", baseRevision: 1 },
+      }),
+    ).toMatchObject({ status: 200, body: { revision: 2 } });
+    expect(await request("PUT", "alice", { path, body: payload })).toEqual(
+      receipt,
+    );
+    expect(await request("GET", "alice", { path })).toMatchObject({
+      status: 200,
+      body: { title: "Updated", revision: 2, assetRefs: payload.assetRefs },
+    });
+  });
+
   it("commits exactly one owner save at a given revision", async () => {
     const scene = { elements: [] };
     const payload = { title: "QA", baseRevision: 0, scene, assetRefs: [] };
@@ -86,6 +127,17 @@ describeWithDocker("owner documents", () => {
         { ownerUid: "bob", documentId: "shared-id", assetId: "bob-image" },
       ],
     };
+    for (const [uid, fileId, byte] of [
+      ["alice", "alice-image", 1],
+      ["bob", "bob-image", 2],
+    ] as const) {
+      expect(
+        await request("PUT", uid, {
+          path: `${path}/assets/${fileId}`,
+          body: Buffer.from([byte]),
+        }),
+      ).toMatchObject({ status: 204 });
+    }
     expect(await request("PUT", "alice", { path, body: alice })).toMatchObject({
       status: 201,
       body: { revision: 1 },
@@ -105,12 +157,9 @@ describeWithDocker("owner documents", () => {
           },
         }),
       ).toEqual(missing);
-      expect(await request("POST", "bob", { path: `${path}/assets` })).toEqual(
-        missing,
-      );
       expect(
         await request("GET", "bob", { path: `${path}/assets/alice-image` }),
-      ).toEqual(missing);
+      ).toEqual({ status: 404, body: { code: "attachment-not-found" } });
     }
 
     expect(await request("PUT", "bob", { path, body: bob })).toMatchObject({

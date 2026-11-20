@@ -1,19 +1,15 @@
-# Document API
+# Persistence API
 
-Run with Node 22+ (`npm ci`, then `npm start` in `api/`). The API applies its PostgreSQL migrations at startup. Document routes require a bearer JWT; the server derives ownership from the verified `sub`.
+Run with Node 22+ (`npm ci`, then `npm start` in `api/`). Startup applies forward migrations to `DATABASE_URL`. Owner routes use bearer JWTs validated against `AUTHENTIK_ISSUER` and `AUTHENTIK_CLIENT_ID`; ownership comes from `sub`.
 
-- `PUT /documents/:id` takes `{title, baseRevision, scene, assetRefs}`. `scene` contains an `elements` array; each asset ref contains `{ownerUid, documentId, assetId}` and must match the authenticated document scope. IDs are scoped to the authenticated owner. A base revision of `0` creates a document at revision `1` (`201`) if that owner has not used the ID, even if another owner has. Updates return `200` and increment the revision atomically. Both return `{revision, updatedAt}`. A stale owner save returns `409` with `currentRevision`; reads, nonzero-revision saves and signing requests for IDs absent from that owner's namespace return `404`.
-- `GET /documents/:id` returns `{id, ownerUid, title, revision, updatedAt, scene, assetRefs}`. Document and asset IDs accept 1–128 ASCII letters, digits, underscores, or hyphens.
-- `POST /documents/:id/assets` returns `201` with `{assetId, url}` for a direct binary PUT; the server assigns the ID. `GET /documents/:id/assets/:assetId` returns `200` with `{assetId, url}` for a direct GET. URLs expire after 300 seconds. Signing a URL does not confirm object existence or upload completion.
+| Resource | Scene contract | Binary file path |
+| --- | --- | --- |
+| Document | `PUT /documents/:id` accepts `{title, baseRevision, scene, assetRefs}`; `scene.elements` is required. Each ref is `{ownerUid,documentId,assetId}` and must match the current owner and document. `GET` returns `{id,ownerUid,title,revision,updatedAt,scene,assetRefs}`. | `/documents/:id/assets/:assetId` |
+| Room | `PUT /rooms/:roomId` accepts `{baseRevision,sceneVersion,iv,ciphertext,fileIds?}`. `GET` returns `{revision,sceneVersion,iv,ciphertext,fileIds}`. A legacy row instead returns its original `{sceneVersion,iv,ciphertext,pageSetup}` and has implicit revision `0`. New writes store page setup only inside ciphertext. | `/rooms/:roomId/files/:fileId` |
+| Share | `POST /shares/:shareId` reserves for 24 hours (`204`). Upload files, then `PUT /shares/:shareId` with `{iv,ciphertext,fileIds?}` (`201 {published:true}`). `GET` returns `{iv,ciphertext,fileIds}` only after publication. New files and replacement scenes are rejected after publication. | `/shares/:shareId/files/:fileId` |
 
-Set `MINIO_ENDPOINT` to the HTTP(S) origin reachable by clients, plus `MINIO_BUCKET`, `MINIO_ACCESS_KEY`, and `MINIO_SECRET_KEY`. Optional `MINIO_REGION` defaults to `us-east-1`. Provision the bucket with anonymous access disabled; grant the API credentials only the required object PUT/GET permissions. Configure bucket CORS for the app origin if cross-origin browser access is needed. Without MinIO settings, owned asset routes return `503`. Documents and files are not end-to-end encrypted.
+Document and room creates use `baseRevision: 0` and return `201`, updates return `200`; both return the new `revision` (documents also return `updatedAt`). Conflicts return `409` with `currentRevision`; fetch the winner and reconcile before trying a new save. To recover a lost response, retransmit the same save body, including the same ciphertext, base revision, and object key order. The original successful status and receipt are returned without a new revision. Missing attachment refs return `400` and do not publish anything. Legacy scene and object metadata rows are preserved, but historical object bytes aren't imported.
 
-## Local MinIO acceptance
+File endpoints accept raw nonempty bodies with `PUT` (`204`); `GET` streams a bounded `application/octet-stream` response with `nosniff` and no caching. An identical upload is free to retry; different bytes at a live file ID return `409`. Owner and room uploads can precede their scene. Share files are not readable until referenced by a published share. Unreferenced, unreserved bytes expire after 24 hours; pending IDs can be reused once expired. Previously published bytes are retained for rollback, even if a later scene drops a ref. Owner namespaces are private and absent/foreign GETs return the same `404`. Room and share IDs are non-listable, client-generated random capabilities: use at least 128 bits of randomness and keep keys out of API requests. IDs use 1–128 ASCII letters, digits, `_` or `-`. Scene IVs and ciphertext use base64; room/share attachments are opaque encrypted bytes; documents are not E2EE.
 
-Load an approved MinIO server image and `postgres:16-alpine` into local Docker first. From the repository root (with root and API dependencies installed):
-
-```sh
-A3_MINIO_TEST_IMAGE='<approved local MinIO image reference>' npx vitest run --config vitest.minio.config.mts
-```
-
-The opt-in suite fails if the selected MinIO image is absent. It never pulls images or uses a deployed endpoint. It creates a private bucket in a disposable loopback fixture, uploads binary data using the API's signed PUT, checks signed GET byte equality and unsigned GET denial, and stops both fixtures. The ordinary rules suite does not include this data-plane test.
+Staging limits are 8 MiB of JSON on the wire, 5 MiB per file, 32 MiB and 32 files per resource, 256 MiB per document owner, 512 MiB across anonymous files, and 1 GiB across all attachments. Quota is based on actual stored bytes, including encryption framing; it isn't a disk, backup, or WAL limit.

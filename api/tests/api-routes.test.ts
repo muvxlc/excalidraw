@@ -130,11 +130,11 @@ describeWithDocker("trusted api", () => {
       {
         method: "PUT",
         path: "/rooms/room-1",
-        body: { sceneVersion: 3, iv, ciphertext, pageSetup: { preset: "a4" } },
+        body: { baseRevision: 0, sceneVersion: 3, iv, ciphertext },
       },
       deps(pool),
     );
-    expect(put.status).toBe(204);
+    expect(put).toEqual({ status: 201, body: { revision: 1 } });
 
     const read = await handleRequest(
       { method: "GET", path: "/rooms/room-1" },
@@ -144,18 +144,19 @@ describeWithDocker("trusted api", () => {
       sceneVersion: 3,
       iv,
       ciphertext,
-      pageSetup: { preset: "a4" },
+      revision: 1,
+      fileIds: [],
     });
 
     const overwrite = await handleRequest(
       {
         method: "PUT",
         path: "/rooms/room-1",
-        body: { sceneVersion: 4, iv, ciphertext },
+        body: { baseRevision: 1, sceneVersion: 4, iv, ciphertext },
       },
       deps(pool),
     );
-    expect(overwrite.status).toBe(204);
+    expect(overwrite).toEqual({ status: 200, body: { revision: 2 } });
 
     const invalid = await handleRequest(
       { method: "PUT", path: "/rooms/room-2", body: { sceneVersion: -1 } },

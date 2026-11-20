@@ -1,24 +1,37 @@
 import { z } from "zod";
 
-import type { ApiDeps, ApiRequest, ApiResponse } from "./app.ts";
+import {
+  ensureScope,
+  MAX_FILES_PER_RESOURCE,
+  MAX_REVISION,
+  pathId,
+  revisionInput,
+} from "./attachmentStorage.ts";
+import { handleAttachment } from "./documentAssets.ts";
+import {
+  missingAttachment,
+  publishAttachments,
+  saveScene,
+  validateAttachments,
+} from "./scenePublication.ts";
 
-const pathId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+import type { ApiDeps, ApiRequest, ApiResponse } from "./app.ts";
+import type { Scope } from "./attachmentStorage.ts";
 const assetRef = z.strictObject({
   ownerUid: z.string(),
   documentId: pathId,
   assetId: pathId,
 });
-const maxRevision = 2_147_483_647;
 const saveInput = z.strictObject({
   title: z
     .string()
     .max(1024)
     .refine((title) => !title.includes("\0")),
-  baseRevision: z.number().int().min(0).max(maxRevision),
+  baseRevision: revisionInput,
   scene: z
     .object({ elements: z.array(z.record(z.string(), z.json())) })
     .catchall(z.json()),
-  assetRefs: z.array(assetRef),
+  assetRefs: z.array(assetRef).max(MAX_FILES_PER_RESOURCE),
 });
 
 type DocumentRow = {
@@ -42,48 +55,25 @@ export const handleDocument = async (
   deps: ApiDeps,
   ownerUid: string,
 ): Promise<ApiResponse> => {
-  const [, rawId, assets, rawAssetId] =
-    request.path.match(/^\/documents\/([^/]+)(\/assets(?:\/([^/]+))?)?$/) ?? [];
+  const [, rawId, rawAssetId] =
+    request.path.match(/^\/documents\/([^/]+)(?:\/assets\/([^/]+))?$/) ?? [];
   const id = pathId.safeParse(rawId);
   if (!id.success) {
     return { status: 400, body: { code: "invalid-document-id" } };
   }
-  const scope = [id.data, ownerUid];
-
-  if (assets) {
-    if (
-      rawAssetId === undefined
-        ? request.method !== "POST"
-        : request.method !== "GET"
-    ) {
-      return methodNotAllowed;
-    }
-    const assetId =
-      rawAssetId === undefined ? undefined : pathId.safeParse(rawAssetId);
-    if (assetId && !assetId.success) {
-      return { status: 400, body: { code: "invalid-asset-id" } };
-    }
-    const owned = await deps.pool.query(
-      "select 1 from documents where id = $1 and owner_uid = $2",
-      scope,
+  const key = [id.data, ownerUid];
+  const scope: Scope = ["document", ownerUid, id.data];
+  if (rawAssetId !== undefined) {
+    return handleAttachment(
+      { pool: deps.pool, scope, rawFileId: rawAssetId },
+      request,
     );
-    if (owned.rowCount === 0) {
-      return notFound;
-    }
-    if (!deps.documentAssets) {
-      return { status: 503, body: { code: "document-assets-unavailable" } };
-    }
-    return deps.documentAssets({
-      ownerUid,
-      documentId: id.data,
-      assetId: assetId?.data,
-    });
   }
 
   if (request.method === "GET") {
     const result = await deps.pool.query<DocumentRow>(
       `select ${columns} from documents where id = $1 and owner_uid = $2`,
-      scope,
+      key,
     );
     const row = result.rows[0];
     return row
@@ -114,58 +104,59 @@ export const handleDocument = async (
   ) {
     return { status: 400, body: { code: "foreign-asset-ref" } };
   }
-  const updatedAt = Date.now();
-  const values = [
-    ...scope,
-    baseRevision,
-    title,
-    updatedAt,
-    JSON.stringify(scene),
-    JSON.stringify(assetRefs),
-  ];
-  const saved = await deps.pool.query<{ revision: number }>(
-    `update documents set title = $4, updated_at = $5, scene = $6,
-       asset_refs = $7, revision = revision + 1
-     where id = $1 and owner_uid = $2 and revision = $3 and revision < ${maxRevision}
-     returning revision`,
-    values,
-  );
-  if (saved.rows[0]) {
-    return {
-      status: 200,
-      body: { revision: saved.rows[0].revision, updatedAt },
-    };
-  }
-  if (baseRevision === 0) {
-    const created = await deps.pool.query<{ revision: number }>(
-      `insert into documents (id, owner_uid, revision, title, updated_at, scene, asset_refs)
-       values ($1, $2, $3::integer + 1, $4, $5, $6, $7)
-       on conflict (owner_uid, id) do nothing returning revision`,
-      values,
+  return saveScene({ pool: deps.pool, scope }, input.data, async (client) => {
+    const current = await client.query<{ revision: number }>(
+      "select revision from documents where id = $1 and owner_uid = $2 for update",
+      key,
     );
-    if (created.rows[0]) {
+    const prior = current.rows[0];
+    if (!prior && baseRevision !== 0) {
+      return notFound;
+    }
+    if (
+      prior &&
+      (prior.revision !== baseRevision || prior.revision === MAX_REVISION)
+    ) {
       return {
-        status: 201,
-        body: { revision: created.rows[0].revision, updatedAt },
+        status: 409,
+        body: {
+          code:
+            prior.revision === baseRevision
+              ? "revision-exhausted"
+              : "stale-revision",
+          currentRevision: prior.revision,
+        },
       };
     }
-  }
-  const current = await deps.pool.query<{ revision: number }>(
-    "select revision from documents where id = $1 and owner_uid = $2",
-    scope,
-  );
-  const row = current.rows[0];
-  if (!row) {
-    return notFound;
-  }
-  return {
-    status: 409,
-    body: {
-      code:
-        row.revision === maxRevision && baseRevision === maxRevision
-          ? "revision-exhausted"
-          : "stale-revision",
-      currentRevision: row.revision,
-    },
-  };
+    const ids = [...new Set(assetRefs.map((ref) => ref.assetId))];
+    if (!(await validateAttachments(client, scope, ids))) {
+      return missingAttachment;
+    }
+    const updatedAt = Date.now();
+    const revision = baseRevision + 1;
+    const values = [
+      ...key,
+      revision,
+      title,
+      updatedAt,
+      JSON.stringify(scene),
+      JSON.stringify(assetRefs),
+    ];
+    if (prior) {
+      await client.query(
+        `update documents set revision = $3, title = $4, updated_at = $5,
+           scene = $6, asset_refs = $7 where id = $1 and owner_uid = $2`,
+        values,
+      );
+    } else {
+      await client.query(
+        `insert into documents (id, owner_uid, revision, title, updated_at, scene, asset_refs)
+         values ($1, $2, $3, $4, $5, $6, $7)`,
+        values,
+      );
+    }
+    await ensureScope(client, scope);
+    await publishAttachments(client, scope, ids);
+    return { status: prior ? 200 : 201, body: { revision, updatedAt } };
+  });
 };

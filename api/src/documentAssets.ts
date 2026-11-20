@@ -1,84 +1,104 @@
-import { randomUUID } from "node:crypto";
-
 import {
-  GetObjectCommand,
-  PutObjectCommand,
-  S3Client,
-} from "@aws-sdk/client-s3";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+  attachmentQuotaAllows,
+  ensureScope,
+  liveAttachment,
+  MAX_FILE_BYTES,
+  pathId,
+  pruneExpired,
+  scopeWhere,
+  withAttachmentWrite,
+} from "./attachmentStorage.ts";
 
-import type { ApiResponse } from "./app.ts";
+import type { ApiRequest, ApiResponse } from "./app.ts";
+import type { Scope } from "./attachmentStorage.ts";
+import type { Pool } from "pg";
 
-export type DocumentAssets = (scope: {
-  readonly ownerUid: string;
-  readonly documentId: string;
-  readonly assetId?: string;
-}) => Promise<ApiResponse>;
+const missing = {
+  status: 404,
+  body: { code: "attachment-not-found" },
+} as const;
+const accepted = { status: 204, body: {} } as const;
 
-const URL_TTL_SECONDS = 300;
-
-export const createDocumentAssets = (): DocumentAssets | undefined => {
-  const { MINIO_ENDPOINT, MINIO_ACCESS_KEY, MINIO_SECRET_KEY, MINIO_BUCKET } =
-    process.env;
-  if (
-    !MINIO_ENDPOINT &&
-    !MINIO_ACCESS_KEY &&
-    !MINIO_SECRET_KEY &&
-    !MINIO_BUCKET
-  ) {
-    return undefined;
+export const handleAttachment = async (
+  {
+    pool,
+    scope,
+    rawFileId,
+  }: {
+    readonly pool: Pool;
+    readonly scope: Scope;
+    readonly rawFileId: string;
+  },
+  request: ApiRequest,
+): Promise<ApiResponse> => {
+  const fileId = pathId.safeParse(rawFileId);
+  if (!fileId.success) {
+    return { status: 400, body: { code: "invalid-attachment-id" } };
   }
-  if (
-    !MINIO_ENDPOINT ||
-    !MINIO_ACCESS_KEY ||
-    !MINIO_SECRET_KEY ||
-    !MINIO_BUCKET
-  ) {
-    throw new TypeError(
-      "Document assets require endpoint, access key, secret key and bucket",
+  const key = [...scope, fileId.data];
+  if (request.method === "GET") {
+    const { rows } = await pool.query<{ payload: Buffer }>(
+      `select a.payload from attachments a
+       join attachment_resources r using (kind, owner_uid, resource_id)
+       where ${scopeWhere} and a.file_id = $4 and ${liveAttachment}
+         and (kind <> 'share' or (
+           r.share_ciphertext is not null and exists (
+             select from attachment_refs f
+             where (a.kind, a.owner_uid, a.resource_id, a.file_id) =
+                   (f.kind, f.owner_uid, f.resource_id, f.file_id)
+           )
+         ))`,
+      key,
     );
+    return rows[0] ? { status: 200, body: rows[0].payload } : missing;
+  }
+  if (request.method !== "PUT") {
+    return { status: 405, body: { code: "method-not-allowed" } };
+  }
+  const payload = request.body;
+  if (!Buffer.isBuffer(payload) || !payload.length) {
+    return { status: 400, body: { code: "invalid-attachment" } };
+  }
+  if (payload.length > MAX_FILE_BYTES) {
+    return { status: 413, body: { code: "attachment-too-large" } };
   }
 
-  const endpoint = new URL(MINIO_ENDPOINT);
-  if (
-    !["http:", "https:"].includes(endpoint.protocol) ||
-    endpoint.username ||
-    endpoint.password ||
-    endpoint.pathname !== "/" ||
-    endpoint.search ||
-    endpoint.hash
-  ) {
-    throw new TypeError("MINIO_ENDPOINT must be an HTTP(S) origin");
-  }
-  const client = new S3Client({
-    endpoint: endpoint.origin,
-    forcePathStyle: true,
-    credentials: {
-      accessKeyId: MINIO_ACCESS_KEY,
-      secretAccessKey: MINIO_SECRET_KEY,
-    },
-    region: process.env.MINIO_REGION ?? "us-east-1",
-    requestChecksumCalculation: "WHEN_REQUIRED",
+  return withAttachmentWrite(pool, async (client) => {
+    const existing = await client.query<{ identical: boolean }>(
+      `select a.payload = $5 as identical from attachments a
+       join attachment_resources r using (kind, owner_uid, resource_id)
+       where ${scopeWhere} and a.file_id = $4 and ${liveAttachment}`,
+      [...key, payload],
+    );
+    if (existing.rows[0]) {
+      return existing.rows[0].identical
+        ? accepted
+        : { status: 409, body: { code: "attachment-id-conflict" } };
+    }
+    if (scope[0] === "share") {
+      const { rows } = await client.query<{ published: boolean }>(
+        `select share_ciphertext is not null as published
+         from attachment_resources where ${scopeWhere}
+           and (share_ciphertext is not null or reserved_until > statement_timestamp())`,
+        [...scope],
+      );
+      if (!rows[0]) {
+        return missing;
+      }
+      if (rows[0].published) {
+        return { status: 409, body: { code: "share-already-published" } };
+      }
+    }
+    await pruneExpired(client);
+    if (!(await attachmentQuotaAllows(client, scope, payload.length))) {
+      return { status: 413, body: { code: "attachment-quota-exceeded" } };
+    }
+    await ensureScope(client, scope);
+    await client.query(
+      `insert into attachments (kind, owner_uid, resource_id, file_id, payload)
+       values ($1, $2, $3, $4, $5)`,
+      [...key, payload],
+    );
+    return accepted;
   });
-
-  return async ({ ownerUid, documentId, assetId }) => {
-    const id = assetId ?? randomUUID();
-    // Encode the JWT subject as one reversible segment; route IDs are parsed separately.
-    const owner = Buffer.from(ownerUid, "utf16le").toString("base64url");
-    const object = {
-      Bucket: MINIO_BUCKET,
-      Key: `documents/${owner}/${documentId}/${id}`,
-    };
-    const command =
-      assetId === undefined
-        ? new PutObjectCommand(object)
-        : new GetObjectCommand(object);
-    const url = await getSignedUrl(client, command, {
-      expiresIn: URL_TTL_SECONDS,
-    });
-    return {
-      status: assetId === undefined ? 201 : 200,
-      body: { assetId: id, url },
-    };
-  };
 };

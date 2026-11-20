@@ -1,14 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 
 import { handleRequest } from "./app.ts";
+import { pruneExpired, withAttachmentWrite } from "./attachmentStorage.ts";
 import { applyMigrations, createPool } from "./db.ts";
-import { createDocumentAssets } from "./documentAssets.ts";
+import { BodyTooLarge, readRequestBody } from "./requestBody.ts";
 import { createJwksVerifier } from "./verifyToken.ts";
 
-import type { IncomingMessage } from "node:http";
+import type { ApiResponse } from "./app.ts";
 
 const port = Number(process.env.PORT ?? 3083);
-const invalidJson = Symbol("invalid JSON");
 const pool = createPool();
 const deps = {
   pool,
@@ -19,47 +20,44 @@ const deps = {
       (await fetch(url)).json() as Promise<unknown>,
   }),
   bootstrapToken: process.env.EXCALIDRAW_BOOTSTRAP_TOKEN ?? "",
-  documentAssets: createDocumentAssets(),
-};
-
-const readJsonBody = async (request: IncomingMessage) => {
-  const chunks: Buffer[] = [];
-  for await (const chunk of request) {
-    if (Buffer.isBuffer(chunk)) {
-      chunks.push(chunk);
-    }
-  }
-  const raw = Buffer.concat(chunks).toString("utf8");
-  const body: unknown = raw ? JSON.parse(raw) : undefined;
-  return body;
 };
 
 await applyMigrations(pool);
+await withAttachmentWrite(pool, pruneExpired);
+
+// Request/response paths never log URLs or request payloads.
+const expiryTimer = setInterval(() => {
+  void withAttachmentWrite(pool, pruneExpired).catch(() => {
+    process.stderr.write("excalidraw-api attachment-expiry-failed\n");
+  });
+}, 15 * 60 * 1000).unref();
 
 const server = createServer(async (request, response) => {
-  const reply = (status: number, body: Record<string, unknown>) => {
+  const requestId = randomUUID();
+  const reply = ({ status, body }: ApiResponse) => {
+    if (response.destroyed) {
+      return;
+    }
+    const binary = Buffer.isBuffer(body);
     response.writeHead(status, {
-      "content-type": "application/json",
+      "content-type": binary ? "application/octet-stream" : "application/json",
       "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "x-request-id": requestId,
+      ...(binary ? { "content-length": body.length } : {}),
     });
-    response.end(JSON.stringify(body));
+    response.end(
+      status === 204 ? undefined : binary ? body : JSON.stringify(body),
+    );
   };
 
   try {
-    const body = await readJsonBody(request).catch((error: unknown) => {
-      if (error instanceof SyntaxError) {
-        return invalidJson;
-      }
-      throw error;
-    });
-    if (body === invalidJson) {
-      reply(400, { code: "invalid-json" });
-      return;
-    }
+    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    const body = await readRequestBody(request, path);
     const result = await handleRequest(
       {
         method: request.method ?? "GET",
-        path: new URL(request.url ?? "/", "http://localhost").pathname,
+        path,
         authorization: request.headers.authorization,
         bootstrapToken:
           typeof request.headers["x-bootstrap-token"] === "string"
@@ -69,10 +67,24 @@ const server = createServer(async (request, response) => {
       },
       deps,
     );
-    reply(result.status, result.body);
-  } catch {
-    // no-excuse-ok: catch (HTTP boundary; do not expose service details)
-    reply(500, { code: "internal-error" });
+    reply(result);
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      response.setHeader("connection", "close");
+      reply({
+        status: 413,
+        body: {
+          code: error.binary ? "attachment-too-large" : "json-too-large",
+        },
+      });
+    } else if (error instanceof SyntaxError) {
+      reply({ status: 400, body: { code: "invalid-json" } });
+    } else if (!response.destroyed) {
+      process.stderr.write(
+        `excalidraw-api request-failed request_id=${requestId}\n`,
+      );
+      reply({ status: 500, body: { code: "internal-error" } });
+    }
   }
 }).listen(port, process.env.HOST ?? "0.0.0.0", () => {
   const address = server.address();
@@ -80,3 +92,4 @@ const server = createServer(async (request, response) => {
     process.stdout.write(`excalidraw-api listening on ${address.port}\n`);
   }
 });
+server.on("close", () => clearInterval(expiryTimer));
