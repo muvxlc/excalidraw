@@ -13,6 +13,7 @@ import { woff2BrowserPlugin } from "../scripts/woff2/woff2-vite-plugins";
 export default defineConfig(({ mode }) => {
   // To load .env variables
   const envVars = loadEnv(mode, `../`);
+  const persistenceTarget = process.env.EXCALIDRAW_DEV_PERSISTENCE_TARGET;
   // https://vitejs.dev/config/
   return {
     server: {
@@ -20,6 +21,14 @@ export default defineConfig(({ mode }) => {
       // open the browser
       open: true,
       proxy: {
+        ...(persistenceTarget
+          ? {
+              "^/api/(rooms|shares)(/|$)": {
+                target: persistenceTarget,
+                rewrite: (p: string) => p.replace(/^\/api/, ""),
+              },
+            }
+          : {}),
         "/api/ai": {
           target: "https://router.bangkhan.com",
           changeOrigin: true,

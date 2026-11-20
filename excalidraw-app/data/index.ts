@@ -1,42 +1,34 @@
-import {
-  compressData,
-  decompressData,
-} from "@excalidraw/excalidraw/data/encode";
+import { decompressData } from "@excalidraw/excalidraw/data/encode";
 import {
   decryptData,
   generateEncryptionKey,
   IV_LENGTH_BYTES,
 } from "@excalidraw/excalidraw/data/encryption";
-import { serializeAsJSON } from "@excalidraw/excalidraw/data/json";
 import { isInvisiblySmallElement } from "@excalidraw/element";
-import { isInitializedImageElement } from "@excalidraw/element";
 import { t } from "@excalidraw/excalidraw/i18n";
-import { bytesToHexString } from "@excalidraw/common";
 
 import type { UserIdleState } from "@excalidraw/common";
 import type { ImportedDataState } from "@excalidraw/excalidraw/data/types";
 import type { SceneBounds } from "@excalidraw/element";
 import type {
   ExcalidrawElement,
-  FileId,
   OrderedExcalidrawElement,
 } from "@excalidraw/element/types";
 import type {
   AppState,
-  BinaryFileData,
   BinaryFiles,
   SocketId,
 } from "@excalidraw/excalidraw/types";
 import type { MakeBrand } from "@excalidraw/common/utility-types";
 
-import {
-  DELETED_ELEMENT_TIMEOUT,
-  FILE_UPLOAD_MAX_BYTES,
-  ROOM_ID_BYTES,
-} from "../app_constants";
+import { DELETED_ELEMENT_TIMEOUT } from "../app_constants";
 
-import { encodeFilesForUpload } from "./FileManager";
-import { saveFilesToFirebase } from "./firebase";
+import { loadShare, publishShare } from "./persistenceShare";
+import {
+  createPersistenceId,
+  isPersistenceId,
+  PersistenceError,
+} from "./persistenceWire";
 
 import type { WS_SUBTYPES } from "../app_constants";
 
@@ -63,13 +55,6 @@ export const getSyncableElements = (
   ) as SyncableExcalidrawElement[];
 
 const BACKEND_V2_GET = import.meta.env.VITE_APP_BACKEND_V2_GET_URL;
-const BACKEND_V2_POST = import.meta.env.VITE_APP_BACKEND_V2_POST_URL;
-
-const generateRoomId = async () => {
-  const buffer = new Uint8Array(ROOM_ID_BYTES);
-  window.crypto.getRandomValues(buffer);
-  return bytesToHexString(buffer);
-};
 
 export type EncryptedData = {
   data: ArrayBuffer;
@@ -189,7 +174,7 @@ export const getCollaborationLinkData = (link: string) => {
 };
 
 export const generateCollaborationLinkData = async () => {
-  const roomId = await generateRoomId();
+  const roomId = createPersistenceId();
   const roomKey = await generateEncryptionKey();
 
   if (!roomKey) {
@@ -246,6 +231,17 @@ export const importFromBackend = async (
   id: string,
   decryptionKey: string,
 ): Promise<ImportedDataState> => {
+  if (isPersistenceId(id)) {
+    try {
+      return await loadShare(id, decryptionKey);
+    } catch (error) {
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      window.alert(t("alerts.importBackendFailed"));
+      return {};
+    }
+  }
   try {
     const response = await fetch(`${BACKEND_V2_GET}${id}`);
 
@@ -293,58 +289,20 @@ export const exportToBackend = async (
   appState: Partial<AppState>,
   files: BinaryFiles,
 ): Promise<ExportToBackendResult> => {
-  const encryptionKey = await generateEncryptionKey("string");
-
-  const payload = await compressData(
-    new TextEncoder().encode(
-      serializeAsJSON(elements, appState, files, "database"),
-    ),
-    { encryptionKey },
-  );
-
   try {
-    const filesMap = new Map<FileId, BinaryFileData>();
-    for (const element of elements) {
-      if (isInitializedImageElement(element) && files[element.fileId]) {
-        filesMap.set(element.fileId, files[element.fileId]);
-      }
-    }
-
-    const filesToUpload = await encodeFilesForUpload({
-      files: filesMap,
-      encryptionKey,
-      maxBytes: FILE_UPLOAD_MAX_BYTES,
-    });
-
-    const response = await fetch(BACKEND_V2_POST, {
-      method: "POST",
-      body: payload.buffer,
-    });
-    const json = await response.json();
-    if (json.id) {
-      const url = new URL(window.location.href);
-      // We need to store the key (and less importantly the id) as hash instead
-      // of queryParam in order to never send it to the server
-      url.hash = `json=${json.id},${encryptionKey}`;
-      const urlString = url.toString();
-
-      await saveFilesToFirebase({
-        prefix: `/files/shareLinks/${json.id}`,
-        files: filesToUpload,
-      });
-
-      return { url: urlString, errorMessage: null };
-    } else if (json.error_class === "RequestTooLargeError") {
-      return {
-        url: null,
-        errorMessage: t("alerts.couldNotCreateShareableLinkTooBig"),
-      };
-    }
-
-    return { url: null, errorMessage: t("alerts.couldNotCreateShareableLink") };
-  } catch (error: any) {
-    console.error(error);
-
-    return { url: null, errorMessage: t("alerts.couldNotCreateShareableLink") };
+    const { id, key } = await publishShare(elements, appState, files);
+    const url = new URL(window.location.href);
+    url.hash = `json=${id},${key}`;
+    return { url: url.toString(), errorMessage: null };
+  } catch (error) {
+    const tooBig = error instanceof PersistenceError && error.status === 413;
+    return {
+      url: null,
+      errorMessage: t(
+        tooBig
+          ? "alerts.couldNotCreateShareableLinkTooBig"
+          : "alerts.couldNotCreateShareableLink",
+      ),
+    };
   }
 };

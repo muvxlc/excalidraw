@@ -123,6 +123,8 @@ import {
 } from "./data/localStorage";
 
 import { loadFilesFromFirebase } from "./data/firebase";
+import { loadPersistenceFiles } from "./data/persistenceFiles";
+import { isPersistenceId } from "./data/persistenceWire";
 import {
   LibraryIndexedDBAdapter,
   LibraryLocalStorageMigrationAdapter,
@@ -330,6 +332,15 @@ const initializeScene = async (opts: {
     const { excalidrawAPI } = opts;
 
     const scene = await opts.collabAPI.startCollaboration(roomLinkData);
+    if (isPersistenceId(roomLinkData.roomId)) {
+      const active = getCollaborationLinkData(window.location.href);
+      if (
+        active?.roomId !== roomLinkData.roomId ||
+        active.roomKey !== roomLinkData.roomKey
+      ) {
+        return { scene: null, isExternalScene: false };
+      }
+    }
 
     return {
       // when collaborating, the state may have already been updated at this
@@ -513,11 +524,17 @@ const ExcalidrawWrapper = () => {
               fileIds.map((id) => [id, "loading"]),
             );
           }
-          loadFilesFromFirebase(
-            `${FIREBASE_STORAGE_PREFIXES.shareLinkFiles}/${data.id}`,
-            data.key,
-            fileIds,
-          ).then(({ loadedFiles, erroredFiles }) => {
+          const loading = isPersistenceId(data.id)
+            ? loadPersistenceFiles(
+                { kind: "shares", id: data.id, key: data.key },
+                fileIds,
+              )
+            : loadFilesFromFirebase(
+                `${FIREBASE_STORAGE_PREFIXES.shareLinkFiles}/${data.id}`,
+                data.key,
+                fileIds,
+              );
+          loading.then(({ loadedFiles, erroredFiles }) => {
             excalidrawAPI.addFiles(loadedFiles);
             updateStaleImageStatuses({
               excalidrawAPI,
@@ -1140,10 +1157,9 @@ const ExcalidrawWrapper = () => {
               ],
               perform: () => {
                 if (collabAPI) {
-                  collabAPI.stopCollaboration();
-                  if (!collabAPI.isCollaborating()) {
+                  collabAPI.stopCollaboration(true, () => {
                     setShareDialogState({ isOpen: false });
-                  }
+                  });
                 }
               },
             },
