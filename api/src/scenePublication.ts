@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import {
   liveAttachment,
   scopeWhere,
-  withAttachmentWrite,
+  withSceneWrite,
 } from "./attachmentStorage.ts";
 
 import type { Scope } from "./attachmentStorage.ts";
@@ -69,7 +69,7 @@ export const saveScene = (
   const fingerprint = createHash("sha256")
     .update(JSON.stringify(input))
     .digest();
-  return withAttachmentWrite(pool, async (client) => {
+  return withSceneWrite(pool, scope, async (client) => {
     const { rows } = await client.query<SceneResponse>(
       `select status, body from scene_receipts
        where ${scopeWhere} and fingerprint = $4`,

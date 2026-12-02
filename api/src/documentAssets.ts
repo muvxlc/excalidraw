@@ -89,9 +89,11 @@ export const handleAttachment = async (
         return { status: 409, body: { code: "share-already-published" } };
       }
     }
-    await pruneExpired(client);
     if (!(await attachmentQuotaAllows(client, scope, payload.length))) {
-      return { status: 413, body: { code: "attachment-quota-exceeded" } };
+      await pruneExpired(client);
+      if (!(await attachmentQuotaAllows(client, scope, payload.length))) {
+        return { status: 413, body: { code: "attachment-quota-exceeded" } };
+      }
     }
     await ensureScope(client, scope);
     await client.query(

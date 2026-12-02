@@ -27,7 +27,21 @@ export const withAttachmentWrite = <T>(
 ): Promise<T> =>
   withTransaction(pool, async (client) => {
     await client.query(
-      "select singleton from attachment_write_lock for update",
+      "lock table attachment_write_lock in share row exclusive mode",
+    );
+    return run(client);
+  });
+
+export const withSceneWrite = <T>(
+  pool: Pool,
+  scope: Scope,
+  run: (client: PoolClient) => Promise<T>,
+): Promise<T> =>
+  withTransaction(pool, async (client) => {
+    await client.query("lock table attachment_write_lock in share mode");
+    await client.query(
+      "select pg_advisory_xact_lock(hashtextextended($1, 0))",
+      [JSON.stringify(scope)],
     );
     return run(client);
   });
