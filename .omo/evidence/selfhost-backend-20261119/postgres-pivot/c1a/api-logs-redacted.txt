@@ -1,0 +1,2 @@
+excalidraw-api listening on 56289
+excalidraw-api auth-status-failed code=account-status-http-error

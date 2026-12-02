@@ -1,6 +1,6 @@
 # Persistence API
 
-Run with Node 22+ (`npm ci`, then `npm start` in `api/`). Startup applies forward migrations to `DATABASE_URL`. Owner routes use bearer JWTs validated against `AUTHENTIK_ISSUER` and `AUTHENTIK_CLIENT_ID`; ownership comes from `sub`.
+Run with Node 22+ (`npm ci`, then `npm start` in `api/`). Startup applies forward migrations to `DATABASE_URL`. Owner routes use bearer JWTs validated against `AUTHENTIK_ISSUER`, `AUTHENTIK_CLIENT_ID`, and live account status (`is_active`) via `AUTHENTIK_API_TOKEN` (`AUTHENTIK_API_URL` defaults to the issuer origin); ownership comes from `sub`. Account status checks fail closed when unconfigured, disabled, stale, or unreachable, with `ACCOUNT_STATUS_CACHE_TTL_MS + ACCOUNT_STATUS_TIMEOUT_MS + ACCOUNT_STATUS_CLOCK_ALLOWANCE_MS <= ACCOUNT_DISABLE_MAX_WINDOW_MS` (default `15000 + 5000 + 5000 <= 60000` ms).
 
 | Resource | Scene contract | Binary file path |
 | --- | --- | --- |

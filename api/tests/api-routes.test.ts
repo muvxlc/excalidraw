@@ -1,5 +1,11 @@
 // @vitest-environment node
+import { generateKeyPairSync, sign } from "node:crypto";
+
 import { handleRequest } from "../src/app.ts";
+import {
+  createAuthentikAccountStatusChecker,
+  createJwksVerifier,
+} from "../src/verifyToken.ts";
 
 import { dockerAvailable, startEmptyDatabase } from "./harness.ts";
 
@@ -172,5 +178,180 @@ describeWithDocker("trusted api", () => {
       deps(pool),
     );
     expect(list.status).toBe(401);
+  });
+
+  it("denies disabled and unavailable-status accounts on authenticated routes while keeping anonymous rooms/shares usable", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+    });
+    const publicJwk = publicKey.export({ format: "jwk" }) as {
+      n: string;
+      e: string;
+    };
+    const issuer = "https://auth.example.test/application/o/excalidraw";
+    const audience = "excalidraw-client";
+    const encode = (value: unknown) =>
+      Buffer.from(JSON.stringify(value)).toString("base64url");
+    let now = 1_700_000_000_000;
+    const signJwt = (sub: string) => {
+      const body = `${encode({ alg: "RS256", kid: "k1" })}.${encode({
+        sub,
+        iss: issuer,
+        aud: audience,
+        exp: Math.floor(now / 1000) + 3600,
+        iat: Math.floor(now / 1000),
+      })}`;
+      return `${body}.${sign(
+        "RSA-SHA256",
+        Buffer.from(body),
+        privateKey,
+      ).toString("base64url")}`;
+    };
+
+    const userActive = new Map<string, boolean>([
+      ["alice", true],
+      ["bob", true],
+    ]);
+    let upstreamUp = true;
+
+    const apiDeps = {
+      pool,
+      bootstrapToken: BOOTSTRAP_TOKEN,
+      verifyToken: createJwksVerifier({
+        issuer,
+        audience,
+        clock: () => now,
+        fetchJson: async (url) =>
+          url.endsWith("/jwks/")
+            ? { keys: [{ ...publicJwk, kty: "RSA", kid: "k1" }] }
+            : { jwks_uri: `${issuer}/jwks/` },
+        checkAccountActive: createAuthentikAccountStatusChecker({
+          apiBaseUrl: "https://auth.example.test",
+          apiToken: "svc-secret",
+          maxWindowMs: 60_000,
+          cacheTtlMs: 15_000,
+          timeoutMs: 5_000,
+          clockAllowanceMs: 5_000,
+          clock: () => now,
+          fetchStatus: async (url) => {
+            if (!upstreamUp) {
+              throw new Error("upstream down");
+            }
+            const username = new URL(url).searchParams.get("username") ?? "";
+            const isActive = userActive.get(username);
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                results:
+                  isActive === undefined
+                    ? []
+                    : [{ username, is_active: isActive }],
+              }),
+            };
+          },
+        }),
+      }),
+    };
+
+    const aliceToken = signJwt("alice");
+    const bobToken = signJwt("bob");
+
+    expect(
+      await handleRequest(
+        { method: "GET", path: "/me", authorization: `Bearer ${aliceToken}` },
+        apiDeps,
+      ),
+    ).toEqual({ status: 200, body: { uid: "alice", isAdmin: false } });
+
+    expect(
+      await handleRequest(
+        {
+          method: "PUT",
+          path: "/documents/disablement-probe",
+          authorization: `Bearer ${aliceToken}`,
+          body: {
+            title: "Before disable",
+            baseRevision: 0,
+            scene: { elements: [{ id: "r1" }] },
+            assetRefs: [],
+          },
+        },
+        apiDeps,
+      ),
+    ).toMatchObject({ status: 201, body: { revision: 1 } });
+
+    // Disable alice and advance past cache TTL (15s < 60s O4 deadline).
+    userActive.set("alice", false);
+    now += 15_000;
+
+    expect(
+      await handleRequest(
+        { method: "GET", path: "/me", authorization: `Bearer ${aliceToken}` },
+        apiDeps,
+      ),
+    ).toEqual({ status: 401, body: { code: "unauthenticated" } });
+
+    expect(
+      await handleRequest(
+        {
+          method: "PUT",
+          path: "/documents/disablement-probe",
+          authorization: `Bearer ${aliceToken}`,
+          body: {
+            title: "Should fail",
+            baseRevision: 1,
+            scene: { elements: [{ id: "r2" }] },
+            assetRefs: [],
+          },
+        },
+        apiDeps,
+      ),
+    ).toEqual({ status: 401, body: { code: "unauthenticated" } });
+
+    // Verify revision stayed at 1 in PostgreSQL and bob remains active.
+    const dbRow = await pool.query<{ revision: number; title: string }>(
+      "select revision, title from documents where owner_uid = 'alice' and id = 'disablement-probe'",
+    );
+    expect(dbRow.rows).toEqual([{ revision: 1, title: "Before disable" }]);
+
+    expect(
+      await handleRequest(
+        { method: "GET", path: "/me", authorization: `Bearer ${bobToken}` },
+        apiDeps,
+      ),
+    ).toEqual({ status: 200, body: { uid: "bob", isAdmin: false } });
+
+    // Status outage fails closed after cache expiry while anonymous rooms/shares stay usable.
+    upstreamUp = false;
+    now += 15_000;
+    expect(
+      await handleRequest(
+        { method: "GET", path: "/me", authorization: `Bearer ${bobToken}` },
+        apiDeps,
+      ),
+    ).toEqual({ status: 401, body: { code: "unauthenticated" } });
+
+    const iv = Buffer.from([1, 2, 3, 4]).toString("base64");
+    const ciphertext = Buffer.from("anon-cipher").toString("base64");
+    expect(
+      await handleRequest({ method: "GET", path: "/health" }, apiDeps),
+    ).toEqual({ status: 200, body: { ok: true } });
+    expect(
+      await handleRequest(
+        {
+          method: "PUT",
+          path: "/rooms/anon-c1a-room",
+          body: { baseRevision: 0, sceneVersion: 1, iv, ciphertext },
+        },
+        apiDeps,
+      ),
+    ).toEqual({ status: 201, body: { revision: 1 } });
+    expect(
+      await handleRequest(
+        { method: "POST", path: "/shares/anon-c1a-share" },
+        apiDeps,
+      ),
+    ).toEqual({ status: 204, body: {} });
   });
 });

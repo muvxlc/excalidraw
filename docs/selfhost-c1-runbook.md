@@ -8,7 +8,8 @@
 - **API (`api`)**: Node 22 (`api/src/index.ts`), non-root `node` user, connects only to internal `backend` network.
 - **Database (`db`)**: Dedicated `postgres:16-alpine` instance, **separate from authentik DB**, with **no public host port**. WAL archiving enabled (`wal_level=replica`, `archive_mode=on`).
 - **Relay (`relay`)**: Unchanged `excalidraw-room` WebSocket relay on its own port (`127.0.0.1:3002` locally, or dedicated reverse-proxy host in staging), never shadowed by `/api/`.
-- **Secrets**: Passed only via environment / secret references (`POSTGRES_PASSWORD`, `AUTHENTIK_ISSUER`, `AUTHENTIK_CLIENT_ID`, `EXCALIDRAW_BOOTSTRAP_TOKEN`, `AI_PROXY_KEY`). Never committed to git.
+- **Secrets**: Passed only via environment / secret references (`POSTGRES_PASSWORD`, `AUTHENTIK_ISSUER`, `AUTHENTIK_CLIENT_ID`, `AUTHENTIK_API_TOKEN`, `EXCALIDRAW_BOOTSTRAP_TOKEN`, `AI_PROXY_KEY`). Never committed to git.
+- **Account-Disable Enforcement (O4 <= 60s)**: `api` enforces `is_active` lookup via Authentik Core API (`AUTHENTIK_API_TOKEN`, `AUTHENTIK_API_URL` defaulting to `AUTHENTIK_ISSUER` origin) with `ACCOUNT_STATUS_CACHE_TTL_MS` (default `15000`) + `ACCOUNT_STATUS_TIMEOUT_MS` (`5000`) + `ACCOUNT_STATUS_CLOCK_ALLOWANCE_MS` (`5000`) <= `ACCOUNT_DISABLE_MAX_WINDOW_MS` (`60000`). Missing or unreachable account status fails closed (`401`) on authenticated routes while anonymous `/health`, `/rooms/*`, and `/shares/*` remain accessible.
 
 ## 2. Backup Schedule, Retention & Recovery Targets
 - **Base backup**: Daily `pg_dump -Fc` (and `pg_basebackup` for PITR base) encrypted outside the primary DB volume (e.g., `gpg`/`age` to offsite object storage or separate backup volume).

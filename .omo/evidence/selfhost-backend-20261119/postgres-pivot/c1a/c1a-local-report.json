@@ -1,0 +1,247 @@
+{
+  "gate": "C1a",
+  "scope": "local-only (staging/master/prod/live-authentik untouched)",
+  "o4DeadlineMs": 60000,
+  "configuredBudgetMs": {
+    "cacheTtlMs": 3000,
+    "timeoutMs": 2000,
+    "clockAllowanceMs": 2000,
+    "worstCaseMs": 7000
+  },
+  "defaultBudgetMs": {
+    "cacheTtlMs": 15000,
+    "timeoutMs": 5000,
+    "clockAllowanceMs": 5000,
+    "worstCaseMs": 25000
+  },
+  "commit": "b75e37055aa05c28ee4170182b82778c1b0d8057",
+  "branch": "ulw/selfhost-c1a-postgres-20261202",
+  "overBudgetStartupRejected": {
+    "exitCode": 1,
+    "rejected": true,
+    "messagePresent": true
+  },
+  "unconfiguredFailClosed": {
+    "healthStatus": 200,
+    "healthBody": {
+      "ok": true
+    },
+    "meStatus": 401,
+    "meBody": {
+      "code": "unauthenticated"
+    }
+  },
+  "preDisable": {
+    "preHealth": {
+      "method": "GET",
+      "path": "/health",
+      "status": 200,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "353c5643-5f30-4380-a8bf-6eccef543b3d",
+      "body": {
+        "ok": true
+      }
+    },
+    "preAliceMe": {
+      "method": "GET",
+      "path": "/me",
+      "status": 200,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "32eb65b1-e137-46c0-9f53-8289ac0a77df",
+      "body": {
+        "uid": "excalidraw-b1-alice",
+        "isAdmin": false
+      }
+    },
+    "preAliceDoc": {
+      "method": "PUT",
+      "path": "/documents/disablement-probe",
+      "status": 201,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "8edb3400-139a-4a38-bce6-685f69ad1490",
+      "body": {
+        "revision": 1,
+        "updatedAt": 1796214648423
+      }
+    },
+    "preBobMe": {
+      "method": "GET",
+      "path": "/me",
+      "status": 200,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "aa66f4fb-0ee9-4551-b5a7-918eb49da025",
+      "body": {
+        "uid": "excalidraw-b1-bob",
+        "isAdmin": false
+      }
+    },
+    "preBobDoc": {
+      "method": "PUT",
+      "path": "/documents/control-probe",
+      "status": 201,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "29038d88-e6f0-4566-9e5f-ad2e6d190922",
+      "body": {
+        "revision": 1,
+        "updatedAt": 1796214648453
+      }
+    }
+  },
+  "disablement": {
+    "disabledAtIso": "2026-12-02T12:30:48.464Z",
+    "refreshRejected": {
+      "status": 400,
+      "body": {
+        "error": "invalid_grant",
+        "error_description": "User is not active"
+      },
+      "elapsedMs": 2
+    },
+    "postAliceMe": {
+      "method": "GET",
+      "path": "/me",
+      "status": 401,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "6cd33591-a327-4c89-9d26-1c7089aedb05",
+      "body": {
+        "code": "unauthenticated"
+      }
+    },
+    "aliceMeDeniedWithinMs": 3156,
+    "postAliceDoc": {
+      "method": "PUT",
+      "path": "/documents/disablement-probe",
+      "status": 401,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "dca93d2a-a2e0-4123-94ba-f63b2ee88613",
+      "body": {
+        "code": "unauthenticated"
+      }
+    },
+    "aliceWriteDeniedWithinMs": 3157,
+    "aliceDbRowAfterDeniedWrite": "1|Before disable"
+  },
+  "controls": {
+    "ctrlBobMe": {
+      "method": "GET",
+      "path": "/me",
+      "status": 200,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "2e645a11-b855-4f9b-9110-c07947a765dc",
+      "body": {
+        "uid": "excalidraw-b1-bob",
+        "isAdmin": false
+      }
+    },
+    "ctrlBobDoc": {
+      "method": "PUT",
+      "path": "/documents/control-probe",
+      "status": 200,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "637a93a8-9483-4cce-a1d9-507e75178795",
+      "body": {
+        "revision": 2,
+        "updatedAt": 1796214651634
+      }
+    },
+    "bobRefreshStatus": 200,
+    "bobRotatedMe": {
+      "method": "GET",
+      "path": "/me",
+      "status": 200,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "679f5dcc-2930-4460-8a8b-52563cb7aaac",
+      "body": {
+        "uid": "excalidraw-b1-bob",
+        "isAdmin": false
+      }
+    },
+    "anonRoomPut": {
+      "method": "PUT",
+      "path": "/rooms/c1a-anon-room",
+      "status": 201,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "4e6bceee-e899-484a-8718-282d70a51896",
+      "body": {
+        "revision": 1
+      }
+    },
+    "anonRoomGet": {
+      "method": "GET",
+      "path": "/rooms/c1a-anon-room",
+      "status": 200,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "9ef64e97-8f3c-4e37-91d9-2482f31dd65e",
+      "body": {
+        "sceneVersion": 1,
+        "iv": "AQIDBA==",
+        "ciphertext": "YzFhLWFub24tY2lwaGVydGV4dA==",
+        "revision": 1,
+        "fileIds": []
+      }
+    }
+  },
+  "outageFailClosed": {
+    "outageBobMe": {
+      "method": "GET",
+      "path": "/me",
+      "status": 401,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "9c8cc04f-9e46-40c8-bd53-633c151e04b9",
+      "body": {
+        "code": "unauthenticated"
+      }
+    },
+    "outageHealth": {
+      "method": "GET",
+      "path": "/health",
+      "status": 200,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "f7fb1283-316e-479b-bb8b-0f7c3b23aa73",
+      "body": {
+        "ok": true
+      }
+    },
+    "outageAnonRoom": {
+      "method": "GET",
+      "path": "/rooms/c1a-anon-room",
+      "status": 200,
+      "cacheControl": "no-store",
+      "nosniff": "nosniff",
+      "requestId": "78c74a52-0aac-47d2-8039-b23fce68e78c",
+      "body": {
+        "sceneVersion": 1,
+        "iv": "AQIDBA==",
+        "ciphertext": "YzFhLWFub24tY2lwaGVydGV4dA==",
+        "revision": 1,
+        "fileIds": []
+      }
+    }
+  },
+  "logAudit": {
+    "containsJwtPrefix": false,
+    "containsServiceToken": false,
+    "containsBearer": false,
+    "containsAuthorizationHeader": false
+  },
+  "teardown": {
+    "apiPidStopped": true,
+    "stoppedContainerIdPrefix": "c6048a7c11c4",
+    "leftoverQaContainers": "",
+    "oidcLoopbackStopped": true
+  }
+}
