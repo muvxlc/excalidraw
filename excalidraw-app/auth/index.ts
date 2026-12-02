@@ -19,7 +19,9 @@ export const authErrorAtom = atom<string | null>(null);
 let manager: ReturnType<typeof createOidcManager> = null;
 let stopListening: (() => void) | null = null;
 let renewal: Promise<void> | null = null;
+let renewSession: (() => Promise<void> | undefined) | null = null;
 let signingOut = false;
+let signOutSequence = 0;
 
 const reportAuthError = (message: string, error: unknown) => {
   if (!(error instanceof Error)) {
@@ -104,10 +106,12 @@ export const startAuthSession = (setUser?: (user: AuthUser | null) => void) => {
     client.events.addAccessTokenExpiring(renew),
     client.events.addAccessTokenExpired(renew),
   ];
+  renewSession = renew;
   stopListening = () => {
     listening = false;
     unsubscribe.forEach((stop) => stop());
     stopListening = null;
+    renewSession = null;
   };
 
   void (async () => {
@@ -148,6 +152,60 @@ export const startAuthSession = (setUser?: (user: AuthUser | null) => void) => {
   return stopListening;
 };
 
+const readToken = async (kind: "access" | "id", ownerUid?: string) => {
+  const client = manager;
+  const renew = renewSession;
+  const sequence = signOutSequence;
+  if (!client || !renew || signingOut) {
+    return null;
+  }
+  const current = () =>
+    client === manager &&
+    renew === renewSession &&
+    sequence === signOutSequence;
+  const idExpired = (user: User) => user.profile.exp <= Date.now() / 1000;
+  try {
+    let user = await client.getUser();
+    if (!current() || !user || (ownerUid && user.profile.sub !== ownerUid)) {
+      return null;
+    }
+    if (
+      user.refresh_token &&
+      (user.expired || (kind === "id" && idExpired(user)))
+    ) {
+      await renew();
+      user = await client.getUser();
+    }
+    if (
+      !current() ||
+      !user ||
+      user.expired ||
+      (ownerUid && user.profile.sub !== ownerUid)
+    ) {
+      return null;
+    }
+    return (
+      (kind === "access"
+        ? user.access_token
+        : !idExpired(user) && user.id_token) || null
+    );
+  } catch (error) {
+    reportAuthError(
+      "Account session could not be loaded. Sign in again.",
+      error,
+    );
+    return null;
+  }
+};
+
+export const getAuthAccessToken = async (): Promise<string | null> =>
+  readToken("access");
+
+/** The persistence API verifies the OIDC ID token, not the OAuth access token. */
+export const getAuthIdToken = async (
+  ownerUid: string,
+): Promise<string | null> => readToken("id", ownerUid);
+
 export const signInToAccount = async () => {
   appJotaiStore.set(authErrorAtom, null);
   try {
@@ -162,6 +220,7 @@ export const signOutOfAccount = async () => {
     return;
   }
   signingOut = true;
+  signOutSequence++;
   appJotaiStore.set(authErrorAtom, null);
   try {
     await renewal;

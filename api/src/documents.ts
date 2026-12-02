@@ -6,6 +6,8 @@ import {
   MAX_REVISION,
   pathId,
   revisionInput,
+  scopeWhere,
+  withAttachmentWrite,
 } from "./attachmentStorage.ts";
 import { handleAttachment } from "./documentAssets.ts";
 import {
@@ -34,16 +36,19 @@ const saveInput = z.strictObject({
   assetRefs: z.array(assetRef).max(MAX_FILES_PER_RESOURCE),
 });
 
-type DocumentRow = {
+type DocumentMetadataRow = {
   readonly title: string;
   readonly revision: number;
   readonly updatedAt: string;
-  readonly scene: z.output<typeof saveInput>["scene"];
   readonly assetRefs: readonly z.output<typeof assetRef>[];
 };
 
-const columns =
-  'title, revision, updated_at as "updatedAt", scene, asset_refs as "assetRefs"';
+type DocumentRow = DocumentMetadataRow & {
+  readonly scene: z.output<typeof saveInput>["scene"];
+};
+
+const metadataColumns =
+  'title, revision, updated_at as "updatedAt", asset_refs as "assetRefs"';
 const notFound = { status: 404, body: { code: "document-not-found" } } as const;
 const methodNotAllowed = {
   status: 405,
@@ -55,6 +60,29 @@ export const handleDocument = async (
   deps: ApiDeps,
   ownerUid: string,
 ): Promise<ApiResponse> => {
+  if (request.path === "/documents") {
+    if (request.method !== "GET") {
+      return methodNotAllowed;
+    }
+    const { rows } = await deps.pool.query<
+      DocumentMetadataRow & { readonly id: string }
+    >(
+      `select id, ${metadataColumns} from documents where owner_uid = $1
+       order by updated_at desc, id asc`,
+      [ownerUid],
+    );
+    return {
+      status: 200,
+      body: {
+        documents: rows.map((row) => ({
+          ...row,
+          ownerUid,
+          updatedAt: Number(row.updatedAt),
+        })),
+      },
+    };
+  }
+
   const [, rawId, rawAssetId] =
     request.path.match(/^\/documents\/([^/]+)(?:\/assets\/([^/]+))?$/) ?? [];
   const id = pathId.safeParse(rawId);
@@ -72,7 +100,7 @@ export const handleDocument = async (
 
   if (request.method === "GET") {
     const result = await deps.pool.query<DocumentRow>(
-      `select ${columns} from documents where id = $1 and owner_uid = $2`,
+      `select ${metadataColumns}, scene from documents where id = $1 and owner_uid = $2`,
       key,
     );
     const row = result.rows[0];
@@ -87,6 +115,29 @@ export const handleDocument = async (
           },
         }
       : notFound;
+  }
+
+  if (request.method === "DELETE") {
+    return withAttachmentWrite(deps.pool, async (client) => {
+      const { rowCount } = await client.query(
+        "delete from documents where id = $1 and owner_uid = $2 returning id",
+        key,
+      );
+      if (rowCount === 0) {
+        return notFound;
+      }
+      for (const table of [
+        "attachment_refs",
+        "attachments",
+        "scene_receipts",
+        "attachment_resources",
+      ] as const) {
+        await client.query(`delete from ${table} where ${scopeWhere}`, [
+          ...scope,
+        ]);
+      }
+      return { status: 204, body: {} };
+    });
   }
 
   if (request.method !== "PUT") {

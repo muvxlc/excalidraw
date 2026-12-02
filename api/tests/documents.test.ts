@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { handleRequest } from "../src/app.ts";
+import { MAX_FILE_BYTES } from "../src/attachmentStorage.ts";
 
 import { dockerAvailable, startEmptyDatabase } from "./harness.ts";
 
@@ -7,7 +8,7 @@ let database: Awaited<ReturnType<typeof startEmptyDatabase>>;
 
 const request = (
   method: string,
-  uid: string,
+  uid: string | undefined,
   {
     path = "/documents/qa-doc",
     body,
@@ -17,7 +18,7 @@ const request = (
   } = {},
 ) =>
   handleRequest(
-    { method, path, authorization: `Bearer ${uid}`, body },
+    { method, path, authorization: uid && `Bearer ${uid}`, body },
     {
       pool: database.pool,
       verifyToken: async (token) => ({ uid: token }),
@@ -32,9 +33,196 @@ describeWithDocker("owner documents", () => {
     database = await startEmptyDatabase();
   }, 120_000);
 
+  beforeEach(async () => {
+    await database.reset();
+  });
+
   afterAll(async () => {
     await database?.stop();
   }, 60_000);
+
+  it("requires authentication for listing and deleting and rejects unsupported collection methods", async () => {
+    const unauthenticated = {
+      status: 401,
+      body: { code: "unauthenticated" },
+    };
+    expect(await request("GET", undefined, { path: "/documents" })).toEqual(
+      unauthenticated,
+    );
+    expect(await request("DELETE", undefined)).toEqual(unauthenticated);
+    expect(await request("PUT", "alice", { path: "/documents" })).toEqual({
+      status: 405,
+      body: { code: "method-not-allowed" },
+    });
+  });
+
+  it("lists only owner metadata, newest first with ascending ID ties", async () => {
+    const assetRefs = [
+      { ownerUid: "alice", documentId: "z-shared", assetId: "image" },
+    ];
+    expect(
+      await request("PUT", "alice", {
+        path: "/documents/z-shared/assets/image",
+        body: Buffer.from([42]),
+      }),
+    ).toMatchObject({ status: 204 });
+
+    const alice = [
+      { id: "b-tie", title: "Tie B", updatedAt: 1700000000000, assetRefs: [] },
+      { id: "a-tie", title: "Tie A", updatedAt: 1700000000000, assetRefs: [] },
+      { id: "z-shared", title: "Newest", updatedAt: 1700000000100, assetRefs },
+    ].map((row) => ({ ...row, ownerUid: "alice", revision: 1 }));
+    const bob = {
+      id: "z-shared",
+      ownerUid: "bob",
+      title: "Bob's own scene",
+      revision: 1,
+      updatedAt: 1700000000200,
+      assetRefs: [],
+    };
+    for (const row of [...alice, bob]) {
+      const { id, ownerUid, title, updatedAt, assetRefs } = row;
+      expect(
+        await request("PUT", ownerUid, {
+          path: `/documents/${id}`,
+          body: {
+            title,
+            baseRevision: 0,
+            scene: { elements: [{ id: `${ownerUid}-private` }] },
+            assetRefs,
+          },
+        }),
+      ).toMatchObject({ status: 201 });
+      await database.pool.query(
+        "update documents set updated_at = $1 where owner_uid = $2 and id = $3",
+        [updatedAt, ownerUid, id],
+      );
+    }
+    const [tieB, tieA, newest] = alice;
+    for (const [uid, documents] of [
+      ["alice", [newest, tieA, tieB]],
+      ["bob", [bob]],
+      ["no-documents", []],
+    ] as const) {
+      expect(await request("GET", uid, { path: "/documents" })).toEqual({
+        status: 200,
+        body: { documents },
+      });
+    }
+  });
+
+  it("deletes the owner's document and attachment scope without affecting another owner", async () => {
+    const path = "/documents/cleanup";
+    const assetPath = `${path}/assets/image`;
+    const missing = { status: 404, body: { code: "document-not-found" } };
+    const saveWithImage = (ownerUid: string) =>
+      request("PUT", ownerUid, {
+        path,
+        body: {
+          title: ownerUid,
+          baseRevision: 0,
+          scene: { elements: [{ id: "image" }] },
+          assetRefs: [{ ownerUid, documentId: "cleanup", assetId: "image" }],
+        },
+      });
+
+    expect(
+      await request("PUT", "alice", {
+        path: assetPath,
+        body: Buffer.from([1]),
+      }),
+    ).toMatchObject({ status: 204 });
+    expect(await saveWithImage("alice")).toMatchObject({ status: 201 });
+    expect(await request("DELETE", "bob", { path })).toEqual(missing);
+    expect(
+      await request("DELETE", "bob", { path: "/documents/missing" }),
+    ).toEqual(missing);
+
+    const bobImage = Buffer.from([2]);
+    expect(
+      await request("PUT", "bob", { path: assetPath, body: bobImage }),
+    ).toMatchObject({ status: 204 });
+    expect(await saveWithImage("bob")).toMatchObject({ status: 201 });
+
+    const tables = [
+      "attachment_refs",
+      "attachments",
+      "scene_receipts",
+      "attachment_resources",
+    ] as const;
+    const scopeOwners = async () =>
+      Promise.all(
+        tables.map(async (table) => {
+          const { rows } = await database.pool.query<{ owner_uid: string }>(
+            `select owner_uid from ${table}
+             where kind = 'document' and resource_id = $1 order by owner_uid`,
+            ["cleanup"],
+          );
+          return rows.map(({ owner_uid }) => owner_uid);
+        }),
+      );
+    expect(await scopeOwners()).toEqual(tables.map(() => ["alice", "bob"]));
+    expect(await request("DELETE", "alice", { path })).toEqual({
+      status: 204,
+      body: {},
+    });
+    expect(await request("GET", "alice", { path: "/documents" })).toEqual({
+      status: 200,
+      body: { documents: [] },
+    });
+    expect(await request("GET", "alice", { path })).toEqual(missing);
+    expect(await request("DELETE", "alice", { path })).toEqual(missing);
+    expect(await request("GET", "alice", { path: assetPath })).toEqual({
+      status: 404,
+      body: { code: "attachment-not-found" },
+    });
+    expect(await scopeOwners()).toEqual(tables.map(() => ["bob"]));
+    expect(await request("GET", "bob", { path })).toMatchObject({
+      status: 200,
+      body: { id: "cleanup", ownerUid: "bob" },
+    });
+    expect(await request("GET", "bob", { path: assetPath })).toEqual({
+      status: 200,
+      body: bobImage,
+    });
+  });
+
+  it("immediately restores resource byte quota after deleting a full document", async () => {
+    const path = "/documents/full-quota";
+    expect(
+      await request("PUT", "alice", {
+        path,
+        body: {
+          title: "Quota",
+          baseRevision: 0,
+          scene: { elements: [] },
+          assetRefs: [],
+        },
+      }),
+    ).toMatchObject({ status: 201 });
+    const fullFile = Buffer.alloc(MAX_FILE_BYTES, 1);
+    const upload = (fileId: string, body: Buffer) =>
+      request("PUT", "alice", { path: `${path}/assets/${fileId}`, body });
+
+    // Fill 32 MiB while staying below the file-count limit.
+    for (let i = 0; i < 6; i++) {
+      expect(await upload(`full-${i}`, fullFile)).toMatchObject({
+        status: 204,
+      });
+    }
+    expect(
+      await upload("remainder", Buffer.alloc(2 * 1024 ** 2)),
+    ).toMatchObject({ status: 204 });
+    const extraByte = Buffer.from([42]);
+    expect(await upload("extra", extraByte)).toEqual({
+      status: 413,
+      body: { code: "attachment-quota-exceeded" },
+    });
+    expect(await request("DELETE", "alice", { path })).toMatchObject({
+      status: 204,
+    });
+    expect(await upload("extra", extraByte)).toEqual({ status: 204, body: {} });
+  });
 
   it("publishes only durable attachments and replays a committed save receipt", async () => {
     const path = "/documents/with-files";

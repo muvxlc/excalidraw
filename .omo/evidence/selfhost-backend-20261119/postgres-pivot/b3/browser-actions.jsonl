@@ -1,0 +1,14 @@
+{"name":"create","status":200,"revision":1}
+{"name":"rename","status":200,"revision":2}
+{"name":"delayed-second-attachment","revision":2,"state":"Saving…","heldBytes":131}
+{"name":"two-file-publication","revision":3,"images":["b0285d6bdff4ce06f58a0317e2bcdaf6a65dedaec3b9063ac2b9eb1a7288251e","575216cdb82c9065e54a2c8c53416f91a51f5a0ebcbf844565e2aa2842760cb4"]}
+{"name":"oversize-real-413","status":413,"bytes":5242881,"revision":3,"requestId":"2f5446a9-8b85-4d0d-80cf-63fa7ac738c4"}
+{"name":"replacement","revision":4,"assetCount":3}
+{"name":"clean-profile-reopen","images":["b0285d6bdff4ce06f58a0317e2bcdaf6a65dedaec3b9063ac2b9eb1a7288251e","575216cdb82c9065e54a2c8c53416f91a51f5a0ebcbf844565e2aa2842760cb4","a657b574098164db160026e67a913179ad078b8a9a78a6e4841778e645f9aa8c"],"dimensions":[390,844],"revision":4}
+{"name":"two-tabs-409","base":4,"winner":5,"http":409,"requestId":"0182adf8-3c71-4440-87fd-e4a03df0c00a","winnerImages":["b0285d6bdff4ce06f58a0317e2bcdaf6a65dedaec3b9063ac2b9eb1a7288251e","575216cdb82c9065e54a2c8c53416f91a51f5a0ebcbf844565e2aa2842760cb4","a657b574098164db160026e67a913179ad078b8a9a78a6e4841778e645f9aa8c","5fedf458d89850f817636c250a2dd5da67d4c0a64483fc61a2c05307032ec7a8"],"loserImages":["b0285d6bdff4ce06f58a0317e2bcdaf6a65dedaec3b9063ac2b9eb1a7288251e","575216cdb82c9065e54a2c8c53416f91a51f5a0ebcbf844565e2aa2842760cb4","a657b574098164db160026e67a913179ad078b8a9a78a6e4841778e645f9aa8c","25d84a6451e897216e2b2f23204e0138b1a18306d32ad9756b2d0ca8512ea898"]}
+{"name":"refocus-and-copy","sharedVersionAdvanced":true,"sharedRectanglePresent":true,"loserPreserved":true,"recoveredImages":["b0285d6bdff4ce06f58a0317e2bcdaf6a65dedaec3b9063ac2b9eb1a7288251e","575216cdb82c9065e54a2c8c53416f91a51f5a0ebcbf844565e2aa2842760cb4","a657b574098164db160026e67a913179ad078b8a9a78a6e4841778e645f9aa8c","25d84a6451e897216e2b2f23204e0138b1a18306d32ad9756b2d0ca8512ea898"],"winnerRevision":5}
+{"name":"cross-owner-isolation","cases":[{"status":200,"requestId":"12b69595-667c-4f0e-a6eb-6bd8740758ab","code":null},{"status":404,"requestId":"b091ecd7-f14a-413d-a374-6785ed7f88fc","code":"document-not-found"},{"status":404,"requestId":"5888f5ee-6f08-4d47-985f-e7c84fca14fc","code":"document-not-found"},{"status":404,"requestId":"677db881-3015-4a45-8a2b-fd57524e6a57","code":"document-not-found"},{"status":404,"requestId":"f6d5d8d8-f02d-4546-b142-a84810f815b9","code":"attachment-not-found"}],"aliceRevision":5}
+{"name":"delete-reload","get":404,"asset":404,"visibleInList":false,"deleteStatus":204}
+{"name":"final-mobile-fit","width":390,"height":844,"scrollX":-460.2799636688894,"zoom":1,"offscreen":false,"statusHeight":44,"images":["f7c8169e6a2d854d0c6ae01ec80bb2b77602b6c762f7c7a8435808ff5060b395","a5ebc75e80327b255d846af73b8e30bd820b75bb4b2af8e7b9861364a4e2dabb"]}
+{"name":"final-mobile-fixture-delete","remaining":0,"deleteStatus":204}
+{"name":"postgres-after-delete","counts":[0,0,0,0,0]}

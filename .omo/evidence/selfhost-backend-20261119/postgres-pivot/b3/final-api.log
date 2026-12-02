@@ -1,0 +1,16 @@
+
+ RUN  v3.0.6 /Volumes/data/omo/excalidraw-wt/selfhost-b3-postgres-20261202
+
+ ✓ api/tests/verify-token.test.ts (5 tests) 25ms
+ ✓ api/tests/db-migration.test.ts (2 tests) 4072ms
+ ✓ api/tests/api-routes.test.ts (3 tests) 4590ms
+ ✓ api/tests/documents.test.ts (7 tests) 6771ms
+   ✓ owner documents > deletes the owner's document and attachment scope without affecting another owner 331ms
+   ✓ owner documents > immediately restores resource byte quota after deleting a full document 1627ms
+
+ Test Files  4 passed (4)
+      Tests  17 passed (17)
+   Start at  17:19:59
+   Duration  9.69s (transform 200ms, setup 0ms, collect 6.61s, tests 15.46s, environment 1ms, prepare 686ms)
+
+B3_FINAL_API_EXIT=0

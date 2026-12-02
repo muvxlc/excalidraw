@@ -15,11 +15,12 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 
 import { LanguageList } from "../app-language/LanguageList";
 import { isExcalidrawPlusSignedUser } from "../app_constants";
-import { useSetAtom } from "../app-jotai";
-import { oidcEnabled } from "../auth";
+import { useAtomValue, useSetAtom } from "../app-jotai";
+import { authUserAtom, oidcEnabled } from "../auth";
 
 import { AccountMenu } from "./AccountMenu";
 import { aiSettingsDialogOpenAtom } from "./AISettingsDialog";
+import { ownerDocumentsOpenAtom } from "./OwnerDocuments";
 
 import { saveDebugState } from "./DebugCanvas";
 
@@ -38,9 +39,16 @@ export const AppMainMenu: React.FC<{
 }> = React.memo((props) => {
   const { t } = useI18n();
   const setAISettingsDialogOpen = useSetAtom(aiSettingsDialogOpenAtom);
+  const openOwnerDocuments = useSetAtom(ownerDocumentsOpenAtom);
+  const authUser = useAtomValue(authUserAtom);
   return (
     <MainMenu>
       {oidcEnabled && <AccountMenu />}
+      {authUser && !props.isCollaborating && (
+        <MainMenu.Item onSelect={() => openOwnerDocuments(true)}>
+          My documents
+        </MainMenu.Item>
+      )}
       <MainMenu.DefaultItems.LoadScene />
       <MainMenu.DefaultItems.SaveToActiveFile />
       <MainMenu.DefaultItems.Export />

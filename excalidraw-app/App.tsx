@@ -101,6 +101,10 @@ import Collab, {
 } from "./collab/Collab";
 import { AppFooter } from "./components/AppFooter";
 import { AppMainMenu, openAIDiagram } from "./components/AppMainMenu";
+import {
+  OwnerDocuments,
+  ownerDocumentsOpenAtom,
+} from "./components/OwnerDocuments";
 import { AppWelcomeScreen } from "./components/AppWelcomeScreen";
 import {
   ExportToExcalidrawPlus,
@@ -130,6 +134,14 @@ import {
   localStorageQuotaExceededAtom,
 } from "./data/LocalData";
 import { isBrowserStorageStateNewer } from "./data/tabSync";
+import {
+  handleSceneChange as handleOwnerSceneChange,
+  ownerDocumentStateAtom,
+  resetOnSignOut,
+  shouldBlockBrowserTabSync,
+  shouldPreventOwnerUnload,
+} from "./data/ownerDocumentManager";
+import { authUserAtom } from "./auth";
 import { ShareDialog, shareDialogStateAtom } from "./share/ShareDialog";
 import CollabError, { collabErrorIndicatorAtom } from "./collab/CollabError";
 import { useHandleAppTheme } from "./useHandleAppTheme";
@@ -412,6 +424,24 @@ const ExcalidrawWrapper = () => {
   });
   const collabError = useAtomValue(collabErrorIndicatorAtom);
   const userToFollow = useAtomValue(userToFollowAtom);
+  const authUser = useAtomValue(authUserAtom);
+
+  useEffect(() => {
+    const ownerState = appJotaiStore.get(ownerDocumentStateAtom);
+    if (ownerState.ownerUid && ownerState.ownerUid !== authUser?.uid) {
+      resetOnSignOut();
+      appJotaiStore.set(ownerDocumentsOpenAtom, false);
+      if (
+        shouldBlockBrowserTabSync(ownerState) &&
+        !excalidrawAPI?.isDestroyed
+      ) {
+        excalidrawAPI?.resetScene({
+          resetLoadingState: true,
+          resetFiles: true,
+        });
+      }
+    }
+  }, [authUser?.uid, excalidrawAPI]);
 
   const viewportStatusFrame = useMemo(
     () =>
@@ -536,6 +566,13 @@ const ExcalidrawWrapper = () => {
             LocalData.fileStorage
               .getFiles(fileIds)
               .then(async ({ loadedFiles, erroredFiles }) => {
+                if (
+                  shouldBlockBrowserTabSync(
+                    appJotaiStore.get(ownerDocumentStateAtom),
+                  )
+                ) {
+                  return;
+                }
                 if (loadedFiles.length) {
                   excalidrawAPI.addFiles(loadedFiles);
                 }
@@ -569,6 +606,14 @@ const ExcalidrawWrapper = () => {
 
     const onHashChange = async (event: HashChangeEvent) => {
       event.preventDefault();
+      if (
+        shouldBlockBrowserTabSync(appJotaiStore.get(ownerDocumentStateAtom))
+      ) {
+        excalidrawAPI.setToast({
+          message: "Open links in another tab while editing an owner document.",
+        });
+        return;
+      }
       const libraryUrlTokens = parseLibraryTokensFromUrl();
       if (!libraryUrlTokens) {
         if (
@@ -580,6 +625,11 @@ const ExcalidrawWrapper = () => {
         excalidrawAPI.updateScene({ appState: { isLoading: true } });
 
         initializeScene({ collabAPI, excalidrawAPI }).then((data) => {
+          if (
+            shouldBlockBrowserTabSync(appJotaiStore.get(ownerDocumentStateAtom))
+          ) {
+            return;
+          }
           loadImages(data);
           if (data.scene) {
             excalidrawAPI.updateScene({
@@ -595,7 +645,10 @@ const ExcalidrawWrapper = () => {
     };
 
     const syncData = debounce(() => {
-      if (isTestEnv()) {
+      if (
+        isTestEnv() ||
+        shouldBlockBrowserTabSync(appJotaiStore.get(ownerDocumentStateAtom))
+      ) {
         return;
       }
       if (
@@ -639,6 +692,13 @@ const ExcalidrawWrapper = () => {
             LocalData.fileStorage
               .getFiles(fileIds)
               .then(({ loadedFiles, erroredFiles }) => {
+                if (
+                  shouldBlockBrowserTabSync(
+                    appJotaiStore.get(ownerDocumentStateAtom),
+                  )
+                ) {
+                  return;
+                }
                 if (loadedFiles.length) {
                   excalidrawAPI.addFiles(loadedFiles);
                 }
@@ -692,10 +752,11 @@ const ExcalidrawWrapper = () => {
       LocalData.flushSave();
 
       if (
-        excalidrawAPI &&
-        LocalData.fileStorage.shouldPreventUnload(
-          excalidrawAPI.getSceneElements(),
-        )
+        shouldPreventOwnerUnload(appJotaiStore.get(ownerDocumentStateAtom)) ||
+        (excalidrawAPI &&
+          LocalData.fileStorage.shouldPreventUnload(
+            excalidrawAPI.getSceneElements(),
+          ))
       ) {
         if (import.meta.env.VITE_APP_DISABLE_PREVENT_UNLOAD !== "true") {
           preventUnload(event);
@@ -723,7 +784,9 @@ const ExcalidrawWrapper = () => {
 
     // this check is redundant, but since this is a hot path, it's best
     // not to evaludate the nested expression every time
-    if (!LocalData.isSavePaused()) {
+    if (shouldBlockBrowserTabSync(appJotaiStore.get(ownerDocumentStateAtom))) {
+      void handleOwnerSceneChange(elements, appState, files);
+    } else if (!LocalData.isSavePaused()) {
       LocalData.save(elements, appState, files, () => {
         if (excalidrawAPI) {
           let didChange = false;
@@ -825,10 +888,15 @@ const ExcalidrawWrapper = () => {
 
   const localStorageQuotaExceeded = useAtomValue(localStorageQuotaExceededAtom);
 
-  const onCollabDialogOpen = useCallback(
-    () => setShareDialogState({ isOpen: true, type: "collaborationOnly" }),
-    [setShareDialogState],
-  );
+  const onCollabDialogOpen = useCallback(() => {
+    if (shouldBlockBrowserTabSync(appJotaiStore.get(ownerDocumentStateAtom))) {
+      excalidrawAPI?.setToast({
+        message: "Start collaboration from a separate tab.",
+      });
+      return;
+    }
+    setShareDialogState({ isOpen: true, type: "collaborationOnly" });
+  }, [excalidrawAPI, setShareDialogState]);
 
   // ---------------------------------------------------------------------------
   // onExport — intercepts file save to wait for pending image loads
@@ -1002,9 +1070,17 @@ const ExcalidrawWrapper = () => {
               {collabError.message && <CollabError collabError={collabError} />}
               <LiveCollaborationTrigger
                 isCollaborating={isCollaborating}
-                onSelect={() =>
-                  setShareDialogState({ isOpen: true, type: "share" })
-                }
+                onSelect={() => {
+                  if (
+                    shouldBlockBrowserTabSync(
+                      appJotaiStore.get(ownerDocumentStateAtom),
+                    )
+                  ) {
+                    onCollabDialogOpen();
+                    return;
+                  }
+                  setShareDialogState({ isOpen: true, type: "share" });
+                }}
                 editorInterface={editorInterface}
               />
             </div>
@@ -1056,6 +1132,13 @@ const ExcalidrawWrapper = () => {
         <AppFooter onChange={() => excalidrawAPI?.refresh()} />
         {excalidrawAPI && <AIComponents excalidrawAPI={excalidrawAPI} />}
         <AISettingsDialog />
+        {authUser && excalidrawAPI && !isCollaborating && (
+          <OwnerDocuments
+            key={authUser.uid}
+            api={excalidrawAPI}
+            ownerUid={authUser.uid}
+          />
+        )}
 
         <TTDDialogTrigger />
         {isCollaborating && isOffline && (

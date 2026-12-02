@@ -13,6 +13,7 @@ import { woff2BrowserPlugin } from "../scripts/woff2/woff2-vite-plugins";
 export default defineConfig(({ mode }) => {
   // To load .env variables
   const envVars = loadEnv(mode, `../`);
+  const persistenceTarget = process.env.EXCALIDRAW_DEV_PERSISTENCE_TARGET;
   // https://vitejs.dev/config/
   return {
     server: {
@@ -26,6 +27,15 @@ export default defineConfig(({ mode }) => {
           secure: true,
           rewrite: (p) => p.replace(/^\/api\/ai/, "/v1"),
         },
+        ...(persistenceTarget
+          ? {
+              "^/api/(health|me|documents|rooms|shares)(/|$)": {
+                target: persistenceTarget,
+                changeOrigin: true,
+                rewrite: (p: string) => p.replace(/^\/api/, ""),
+              },
+            }
+          : {}),
       },
     },
     // We need to specify the envDir since now there are no

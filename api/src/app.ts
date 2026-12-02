@@ -60,7 +60,7 @@ export const handleRequest = async (
     return unauthorized();
   }
 
-  if (request.path.startsWith("/documents/")) {
+  if (request.path === "/documents" || request.path.startsWith("/documents/")) {
     return handleDocument(request, deps, uid);
   }
 

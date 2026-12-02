@@ -3535,9 +3535,13 @@ class App extends React.Component<AppProps, AppState> {
    * ! Do not use to clear scene user action !
    */
   private resetScene = withBatchedUpdates(
-    (opts?: { resetLoadingState: boolean }) => {
+    (opts?: { resetLoadingState: boolean; resetFiles?: boolean }) => {
       this.elementRenderOverrides = new Map();
       this.elementRenderOffsets = new Map();
+      if (opts?.resetFiles) {
+        this.files = {};
+        this.imageCache.clear();
+      }
       this.scene.replaceAllElements([]);
       this.setState((state) => ({
         ...getDefaultAppState(),
