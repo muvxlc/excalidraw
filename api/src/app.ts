@@ -12,15 +12,17 @@ export type ApiRequest = {
   readonly body?: unknown;
 };
 
-export type ApiResponse = {
-  readonly status: number;
-  readonly body: Record<string, unknown> | Buffer;
-};
-
 export type ApiDeps = {
   readonly pool: Pool;
   readonly verifyToken: (idToken: string) => Promise<{ readonly uid: string }>;
   readonly bootstrapToken: string;
+  readonly freezeWrites?: boolean;
+};
+
+export type ApiResponse = {
+  readonly status: number;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly body: Record<string, unknown> | Buffer;
 };
 
 const unauthorized = (): ApiResponse => ({
@@ -40,6 +42,14 @@ const readBearerUid = async (request: ApiRequest, deps: ApiDeps) => {
   }
 };
 
+const isWriteMethod = (method: string) => method !== "GET" && method !== "HEAD";
+
+const writesFrozen = (): ApiResponse => ({
+  status: 503,
+  headers: { "retry-after": "5" },
+  body: { code: "writes-frozen" },
+});
+
 export const handleRequest = async (
   request: ApiRequest,
   deps: ApiDeps,
@@ -49,15 +59,23 @@ export const handleRequest = async (
   }
 
   if (request.path.startsWith("/rooms/")) {
-    return handleRoom(request, deps.pool);
+    return deps.freezeWrites && isWriteMethod(request.method)
+      ? writesFrozen()
+      : handleRoom(request, deps.pool);
   }
   if (request.path.startsWith("/shares/")) {
-    return handleShare(request, deps.pool);
+    return deps.freezeWrites && isWriteMethod(request.method)
+      ? writesFrozen()
+      : handleShare(request, deps.pool);
   }
 
   const uid = await readBearerUid(request, deps);
   if (!uid) {
     return unauthorized();
+  }
+
+  if (deps.freezeWrites && isWriteMethod(request.method)) {
+    return writesFrozen();
   }
 
   if (request.path === "/documents" || request.path.startsWith("/documents/")) {

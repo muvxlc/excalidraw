@@ -354,4 +354,82 @@ describeWithDocker("trusted api", () => {
       ),
     ).toEqual({ status: 204, body: {} });
   });
+
+  it("blocks mutation routes with retryable 503 when freezeWrites is enabled while preserving reads", async () => {
+    const frozenDeps = { ...deps(pool), freezeWrites: true };
+
+    expect(
+      await handleRequest({ method: "GET", path: "/health" }, frozenDeps),
+    ).toEqual({ status: 200, body: { ok: true } });
+
+    expect(
+      await handleRequest(
+        { method: "GET", path: "/me", authorization: "Bearer uid:alice" },
+        frozenDeps,
+      ),
+    ).toEqual({ status: 200, body: { uid: "alice", isAdmin: false } });
+
+    expect(
+      await handleRequest(
+        {
+          method: "GET",
+          path: "/documents",
+          authorization: "Bearer uid:alice",
+        },
+        frozenDeps,
+      ),
+    ).toEqual({ status: 200, body: { documents: [] } });
+
+    expect(
+      await handleRequest(
+        { method: "PUT", path: "/documents/unauth-freeze" },
+        frozenDeps,
+      ),
+    ).toEqual({ status: 401, body: { code: "unauthenticated" } });
+
+    for (const req of [
+      {
+        method: "PUT",
+        path: "/documents/frozen-doc",
+        authorization: "Bearer uid:alice",
+        body: {
+          title: "Frozen",
+          baseRevision: 0,
+          scene: { elements: [] },
+          assetRefs: [],
+        },
+      },
+      {
+        method: "DELETE",
+        path: "/documents/frozen-doc",
+        authorization: "Bearer uid:alice",
+      },
+      {
+        method: "PUT",
+        path: "/rooms/frozen-room",
+        body: {
+          baseRevision: 0,
+          sceneVersion: 1,
+          iv: "AQIDBA==",
+          ciphertext: "Y2lwaGVy",
+        },
+      },
+      {
+        method: "POST",
+        path: "/shares/frozen-share",
+      },
+      {
+        method: "POST",
+        path: "/admin/bootstrap",
+        authorization: "Bearer uid:alice",
+        bootstrapToken: BOOTSTRAP_TOKEN,
+      },
+    ]) {
+      expect(await handleRequest(req, frozenDeps)).toEqual({
+        status: 503,
+        headers: { "retry-after": "5" },
+        body: { code: "writes-frozen" },
+      });
+    }
+  });
 });

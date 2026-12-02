@@ -50,6 +50,11 @@ const deriveAuthentikApiBaseUrl = (
   }
 };
 
+const isTrueEnv = (value: string | undefined) => {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+};
+
 const port = Number(process.env.PORT ?? 3083);
 const issuer = process.env.AUTHENTIK_ISSUER ?? "";
 const apiBaseUrl = deriveAuthentikApiBaseUrl(
@@ -109,6 +114,7 @@ const deps = {
     checkAccountActive,
   }),
   bootstrapToken: process.env.EXCALIDRAW_BOOTSTRAP_TOKEN ?? "",
+  freezeWrites: isTrueEnv(process.env.EXCALIDRAW_FREEZE_WRITES),
 };
 
 await applyMigrations(pool);
@@ -123,12 +129,13 @@ const expiryTimer = setInterval(() => {
 
 const server = createServer(async (request, response) => {
   const requestId = randomUUID();
-  const reply = ({ status, body }: ApiResponse) => {
+  const reply = ({ status, headers, body }: ApiResponse) => {
     if (response.destroyed) {
       return;
     }
     const binary = Buffer.isBuffer(body);
     response.writeHead(status, {
+      ...headers,
       "content-type": binary ? "application/octet-stream" : "application/json",
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
