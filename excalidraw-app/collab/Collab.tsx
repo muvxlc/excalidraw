@@ -91,6 +91,8 @@ import {
   saveUsernameToLocalStorage,
 } from "../data/localStorage";
 import { resetBrowserStateVersions } from "../data/tabSync";
+import { RoomPersistence } from "../data/persistenceRoom";
+import { isPersistenceId, PersistenceError } from "../data/persistenceWire";
 
 import { collabErrorIndicatorAtom } from "./CollabError";
 import Portal from "./Portal";
@@ -149,6 +151,10 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   private collaborators = new Map<SocketId, Collaborator>();
   /** the socket ids of the users following the current user */
   private followedBy = new Set<SocketId>();
+  private roomPersistence: RoomPersistence | undefined;
+  private stoppingRoom: RoomPersistence | undefined;
+  private resolveRoomInitialization: (() => void) | undefined;
+  private roomStart: symbol | undefined;
 
   constructor(props: CollabProps) {
     super(props);
@@ -159,17 +165,37 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       activeRoomLink: null,
     };
     this.portal = new Portal(this);
-    this.fileManager = new FileManager({
-      onFileStatusChange: FileStatusStore.updateStatuses.bind(FileStatusStore),
+    this.fileManager = this.createRoomFileManager();
+    this.excalidrawAPI = props.excalidrawAPI;
+    this.activeIntervalId = null;
+    this.idleTimeoutId = null;
+  }
+
+  private createRoomFileManager = () => {
+    const manager: FileManager = new FileManager({
+      onFileStatusChange: (updates) => {
+        if (manager === this.fileManager) {
+          FileStatusStore.updateStatuses(updates);
+        }
+      },
       getFiles: async (fileIds) => {
         const { roomId, roomKey } = this.portal;
         if (!roomId || !roomKey) {
           throw new AbortError();
         }
 
-        return loadFilesFromFirebase(`files/rooms/${roomId}`, roomKey, fileIds);
+        return this.roomPersistence
+          ? this.roomPersistence.getFiles(fileIds)
+          : loadFilesFromFirebase(`files/rooms/${roomId}`, roomKey, fileIds);
       },
       saveFiles: async ({ addedFiles }) => {
+        const persistence = this.roomPersistence;
+        if (persistence) {
+          await Promise.all(
+            [...addedFiles.values()].map((file) => persistence.putFile(file)),
+          );
+          return { savedFiles: addedFiles, erroredFiles: new Map() };
+        }
         const { roomId, roomKey } = this.portal;
         if (!roomId || !roomKey) {
           throw new AbortError();
@@ -208,10 +234,8 @@ class Collab extends PureComponent<CollabProps, CollabState> {
         };
       },
     });
-    this.excalidrawAPI = props.excalidrawAPI;
-    this.activeIntervalId = null;
-    this.idleTimeoutId = null;
-  }
+    return manager;
+  };
 
   private onUmmount: (() => void) | null = null;
 
@@ -271,6 +295,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   };
 
   componentWillUnmount() {
+    this.destroySocketClient({ isUnload: true });
     window.removeEventListener("online", this.onOfflineStatusToggle);
     window.removeEventListener("offline", this.onOfflineStatusToggle);
     window.removeEventListener(EVENT.BEFORE_UNLOAD, this.beforeUnload);
@@ -310,11 +335,16 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       this.isCollaborating() &&
       this.hasRoomScene &&
       (this.fileManager.shouldPreventUnload(syncableElements) ||
-        !isSavedToFirebase(
-          this.portal,
-          syncableElements,
-          this.getRoomPageSetup(),
-        ))
+        !(this.roomPersistence
+          ? this.roomPersistence.isSaved(
+              syncableElements,
+              this.getRoomPageSetup(),
+            )
+          : isSavedToFirebase(
+              this.portal,
+              syncableElements,
+              this.getRoomPageSetup(),
+            )))
     ) {
       // this won't run in time if user decides to leave the site, but
       //  the purpose is to run in immediately after user decides to stay
@@ -332,17 +362,64 @@ class Collab extends PureComponent<CollabProps, CollabState> {
 
   saveCollabRoomToFirebase = async (
     syncableElements: readonly SyncableExcalidrawElement[],
+    onCurrentSnapshotSaved?: () => void,
   ) => {
     const socket = this.portal.socket;
     const pageSetup = this.getRoomPageSetup();
-    if (!this.hasRoomScene || !socket || !pageSetup) {
-      return;
-    }
-    syncableElements = cloneJSON(syncableElements);
+    const persistence = this.roomPersistence;
     try {
+      if (!this.hasRoomScene || !socket || !pageSetup) {
+        if (onCurrentSnapshotSaved) {
+          throw new PersistenceError(409);
+        }
+        return;
+      }
+      if (persistence) {
+        const capture = () => {
+          const currentPageSetup = this.roomPageSetup;
+          return this.hasRoomScene &&
+            this.portal.socket === socket &&
+            currentPageSetup
+            ? {
+                elements: cloneJSON(
+                  getSyncableElements(this.getSceneElementsIncludingDeleted()),
+                ),
+                pageSetup: currentPageSetup,
+                files: this.excalidrawAPI.getFiles(),
+              }
+            : null;
+        };
+        // An earlier in-flight save or a no-op for a missing attachment
+        // isn't proof that the current canvas can be recovered.
+        const attempts = onCurrentSnapshotSaved ? 3 : 1;
+        for (let attempt = 0; attempt < attempts; attempt++) {
+          await persistence.save(capture, this.applyPersistenceWinner);
+          if (
+            this.roomPersistence !== persistence ||
+            this.portal.socket !== socket
+          ) {
+            return;
+          }
+          if (onCurrentSnapshotSaved) {
+            this.recordLocalPageSetup();
+            if (
+              !persistence.isSaved(
+                getSyncableElements(this.getSceneElementsIncludingDeleted()),
+                this.getRoomPageSetup(),
+              )
+            ) {
+              continue;
+            }
+          }
+          this.resetErrorIndicator();
+          onCurrentSnapshotSaved?.();
+          return;
+        }
+        throw new PersistenceError(409);
+      }
       const storedElements = await saveToFirebase(
         this.portal,
-        syncableElements,
+        cloneJSON(syncableElements),
         this.excalidrawAPI.getAppState(),
         pageSetup,
       );
@@ -358,8 +435,19 @@ class Collab extends PureComponent<CollabProps, CollabState> {
           this._reconcileElements(storedElements.elements),
         );
       }
-    } catch (error: any) {
-      const errorMessage = /is longer than.*?bytes/.test(error.message)
+    } catch (error) {
+      if (
+        this.portal.socket !== socket ||
+        this.roomPersistence !== persistence
+      ) {
+        return;
+      }
+      const tooBig =
+        error instanceof PersistenceError
+          ? error.status === 413
+          : error instanceof Error &&
+            /is longer than.*?bytes/.test(error.message);
+      const errorMessage = tooBig
         ? t("errors.collabSaveFailed_sizeExceeded")
         : t("errors.collabSaveFailed");
 
@@ -380,21 +468,37 @@ class Collab extends PureComponent<CollabProps, CollabState> {
         this.setErrorIndicator(errorMessage);
       }
 
-      console.error(error);
+      if (!persistence) {
+        console.error(error);
+      }
     }
   };
 
-  stopCollaboration = (keepRemoteState = true) => {
+  stopCollaboration = (keepRemoteState = true, onStopped?: () => void) => {
+    const persistence = this.roomPersistence;
+    if (persistence && keepRemoteState) {
+      if (
+        this.stoppingRoom !== persistence &&
+        window.confirm(t("alerts.collabStopOverridePrompt"))
+      ) {
+        void this.stopB2Collaboration(persistence, onStopped);
+      }
+      return;
+    }
+
     this.queueBroadcastAllElements.cancel();
     this.queueSaveToFirebase.cancel();
+    this.queueSaveToPersistence.cancel();
     this.loadImageFiles.cancel();
     this.resetErrorIndicator(true);
 
-    this.saveCollabRoomToFirebase(
-      getSyncableElements(
-        this.excalidrawAPI.getSceneElementsIncludingDeleted(),
-      ),
-    );
+    if (!this.roomPersistence) {
+      this.saveCollabRoomToFirebase(
+        getSyncableElements(
+          this.excalidrawAPI.getSceneElementsIncludingDeleted(),
+        ),
+      );
+    }
 
     if (this.portal.socket && this.fallbackInitializationHandler) {
       this.portal.socket.off(
@@ -407,38 +511,74 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       LocalData.fileStorage.reset();
       this.destroySocketClient();
     } else if (window.confirm(t("alerts.collabStopOverridePrompt"))) {
-      // hack to ensure that we prefer we disregard any new browser state
-      // that could have been saved in other tabs while we were collaborating
-      resetBrowserStateVersions();
-
-      window.history.pushState({}, APP_NAME, window.location.origin);
-      this.destroySocketClient();
-
-      LocalData.fileStorage.reset();
-
-      const elements = this.excalidrawAPI
-        .getSceneElementsIncludingDeleted()
-        .map((element) => {
-          if (isImageElement(element) && element.status === "saved") {
-            return newElementWith(element, { status: "pending" });
-          }
-          return element;
-        });
-
-      this.excalidrawAPI.updateScene({
-        elements,
-        captureUpdate: CaptureUpdateAction.NEVER,
-      });
+      this.completeExplicitStop(onStopped);
     }
+  };
+
+  private stopB2Collaboration = async (
+    persistence: RoomPersistence,
+    onStopped?: () => void,
+  ) => {
+    this.stoppingRoom = persistence;
+    this.queueSaveToPersistence.cancel();
+    try {
+      if (this.hasRoomScene) {
+        this.recordLocalPageSetup();
+      }
+      await this.saveCollabRoomToFirebase(
+        getSyncableElements(this.getSceneElementsIncludingDeleted()),
+        () => this.completeExplicitStop(onStopped),
+      );
+    } finally {
+      if (this.stoppingRoom === persistence) {
+        this.stoppingRoom = undefined;
+      }
+    }
+  };
+
+  private completeExplicitStop = (onStopped?: () => void) => {
+    // Ignore any browser state saved in other tabs during collaboration.
+    resetBrowserStateVersions();
+
+    window.history.pushState({}, APP_NAME, window.location.origin);
+    this.destroySocketClient();
+    LocalData.fileStorage.reset();
+
+    const elements = this.excalidrawAPI
+      .getSceneElementsIncludingDeleted()
+      .map((element) => {
+        if (isImageElement(element) && element.status === "saved") {
+          return newElementWith(element, { status: "pending" });
+        }
+        return element;
+      });
+
+    this.excalidrawAPI.updateScene({
+      elements,
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+    onStopped?.();
   };
 
   private destroySocketClient = (opts?: { isUnload: boolean }) => {
     clearTimeout(this.socketInitializationTimer);
+    this.queueBroadcastAllElements.cancel();
+    this.queueSaveToFirebase.cancel();
+    this.queueSaveToPersistence.cancel();
+    this.loadImageFiles.cancel();
+    this.resolveRoomInitialization?.();
+    this.resolveRoomInitialization = undefined;
+    this.roomStart = undefined;
+    this.fallbackInitializationHandler = null;
+    this.roomPersistence?.close();
+    this.roomPersistence = undefined;
+    this.stoppingRoom = undefined;
     this.lastBroadcastedOrReceivedSceneVersion = -1;
     this.hasRoomScene = false;
     this.roomPageSetup = null;
     this.portal.close();
     this.fileManager.reset();
+    this.fileManager = this.createRoomFileManager();
     this.followedBy = new Set();
     if (!opts?.isUnload) {
       this.setIsCollaborating(false);
@@ -463,21 +603,27 @@ class Collab extends PureComponent<CollabProps, CollabState> {
      */
     forceFetchFiles?: boolean;
   }) => {
+    const manager = this.fileManager;
+    const persistence = this.roomPersistence;
     const unfetchedImages = opts.elements
       .filter((element) => {
         return (
           isInitializedImageElement(element) &&
-          !this.fileManager.isFileTracked(element.fileId) &&
+          !manager.isFileTracked(element.fileId) &&
           !element.isDeleted &&
           (opts.forceFetchFiles
-            ? element.status !== "pending" ||
+            ? persistence ||
+              element.status !== "pending" ||
               Date.now() - element.updated > 10000
             : element.status === "saved")
         );
       })
       .map((element) => (element as InitializedExcalidrawImageElement).fileId);
 
-    return await this.fileManager.getFiles(unfetchedImages);
+    const result = await manager.getFiles(unfetchedImages);
+    return manager === this.fileManager
+      ? result
+      : { loadedFiles: [], erroredFiles: new Map<FileId, true>() };
   };
 
   private decryptPayload = async (
@@ -516,10 +662,21 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       });
     }
 
-    if (this.portal.socket) {
-      return null;
+    if (this.portal.socket || this.roomStart) {
+      if (
+        !existingRoomLinkData ||
+        (!this.roomPersistence &&
+          !isPersistenceId(existingRoomLinkData.roomId)) ||
+        (this.portal.roomId === existingRoomLinkData.roomId &&
+          this.portal.roomKey === existingRoomLinkData.roomKey)
+      ) {
+        return null;
+      }
+      this.stopCollaboration(false);
     }
 
+    const starting = Symbol();
+    this.roomStart = starting;
     let roomId;
     let roomKey;
 
@@ -527,6 +684,9 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       ({ roomId, roomKey } = existingRoomLinkData);
     } else {
       ({ roomId, roomKey } = await generateCollaborationLinkData());
+      if (this.roomStart !== starting) {
+        return null;
+      }
       window.history.pushState(
         {},
         APP_NAME,
@@ -539,6 +699,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       | (ImportedDataState & { elements: readonly OrderedExcalidrawElement[] })
       | null
     >();
+    this.resolveRoomInitialization = () => scenePromise.resolve(null);
 
     this.setIsCollaborating(true);
     LocalData.pauseSave("collaboration");
@@ -547,6 +708,9 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       /* webpackChunkName: "socketIoClient" */ "socket.io-client"
     );
 
+    if (this.roomStart !== starting) {
+      return null;
+    }
     const fallbackInitializationHandler = () => {
       this.initializeRoom({
         roomLinkData: existingRoomLinkData,
@@ -566,10 +730,14 @@ class Collab extends PureComponent<CollabProps, CollabState> {
         roomKey,
       );
 
+      if (isPersistenceId(roomId)) {
+        this.roomPersistence = new RoomPersistence(roomId, roomKey);
+      }
       this.portal.socket.once("connect_error", fallbackInitializationHandler);
     } catch (error: any) {
       console.error(error);
       this.setErrorDialog(error.message);
+      this.destroySocketClient();
       return null;
     }
 
@@ -604,6 +772,37 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     );
 
     const roomSocket = this.portal.socket;
+    const persistence = this.roomPersistence;
+    if (persistence) {
+      let needsRefresh = false;
+      roomSocket.on("disconnect", () => {
+        needsRefresh = true;
+        this.portal.socketInitialized = false;
+        this.queueBroadcastAllElements.cancel();
+      });
+      roomSocket.on("connect", async () => {
+        if (!needsRefresh || this.portal.socket !== roomSocket) {
+          return;
+        }
+        try {
+          await persistence.refresh(this.applyPersistenceWinner);
+          if (roomSocket === this.portal.socket && roomSocket.connected) {
+            needsRefresh = false;
+            this.portal.socketInitialized = true;
+            this.portal.broadcastScene(
+              WS_SUBTYPES.UPDATE,
+              this.getSceneElementsIncludingDeleted(),
+              true,
+            );
+            this.queueSaveToPersistence();
+          }
+        } catch (error) {
+          if (this.portal.socket === roomSocket && error instanceof Error) {
+            this.setErrorIndicator(t("errors.collabSaveFailed"));
+          }
+        }
+      });
+    }
     // All socket listeners are moving to Portal
     this.portal.socket.on(
       "client-broadcast",
@@ -725,9 +924,10 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     );
 
     this.portal.socket.on("first-in-room", async () => {
-      if (this.portal.socket) {
-        this.portal.socket.off("first-in-room");
+      if (this.portal.socket !== roomSocket) {
+        return;
       }
+      roomSocket.off("first-in-room");
       const sceneData = await this.initializeRoom({
         fetchScene: true,
         roomLinkData: existingRoomLinkData,
@@ -738,6 +938,9 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     this.portal.socket.on(
       WS_EVENTS.USER_FOLLOW_ROOM_CHANGE,
       (followedBy: SocketId[]) => {
+        if (this.portal.socket !== roomSocket) {
+          return;
+        }
         this.followedBy = new Set(followedBy);
 
         this.relayVisibleSceneBounds({ force: true });
@@ -769,7 +972,19 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     }
     const socket = this.portal.socket;
     if (fetchScene && roomLinkData && socket) {
+      const persistence = this.roomPersistence;
       try {
+        if (persistence) {
+          await persistence.refresh(this.applyPersistenceWinner);
+          if (this.portal.socket === socket && this.hasRoomScene) {
+            return {
+              elements: this.getSceneElementsIncludingDeleted(),
+              appState: this.roomPageSetup?.settings,
+              scrollToContent: true,
+            };
+          }
+          return null;
+        }
         const scene = await loadFromFirebase(
           roomLinkData.roomId,
           roomLinkData.roomKey,
@@ -792,6 +1007,12 @@ class Collab extends PureComponent<CollabProps, CollabState> {
           };
         }
       } catch (error) {
+        if (persistence) {
+          if (this.portal.socket === socket) {
+            this.setErrorDialog(t("alerts.decryptFailed"));
+          }
+          return null;
+        }
         console.error(error);
         if (this.portal.socket === socket && !this.hasRoomScene) {
           this.applyRemotePageSettings(LEGACY_ROOM_PAGE_SETUP);
@@ -807,7 +1028,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       }
       this.portal.socketInitialized = true;
       if (this.hasRoomScene) {
-        this.queueSaveToFirebase();
+        this.queueRoomSave();
       }
     }
     return null;
@@ -848,11 +1069,15 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   };
 
   private loadImageFiles = throttle(async () => {
+    const socket = this.portal.socket;
     const { loadedFiles, erroredFiles } =
       await this.fetchImageFilesFromFirebase({
         elements: this.excalidrawAPI.getSceneElementsIncludingDeleted(),
       });
 
+    if (this.portal.socket !== socket) {
+      return;
+    }
     this.excalidrawAPI.addFiles(loadedFiles);
 
     updateStaleImageStatuses({
@@ -871,6 +1096,19 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     });
 
     this.loadImageFiles();
+  };
+
+  private applyPersistenceWinner = (scene: {
+    readonly elements: readonly OrderedExcalidrawElement[];
+    readonly pageSetup: RoomPageSetup;
+  }) => {
+    this.hasRoomScene = true;
+    this.applyRemotePageSettings(scene.pageSetup);
+    this.handleRemoteSceneUpdate(
+      this._reconcileElements(
+        toBrandedType<readonly RemoteExcalidrawElement[]>(scene.elements),
+      ),
+    );
   };
 
   private onPointerMove = () => {
@@ -989,7 +1227,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   getRoomPageSetup = () => this.roomPageSetup;
 
   private recordLocalPageSetup = () => {
-    const socketId = this.portal.socket?.id;
+    const socketId = this.roomPersistence?.pageActor ?? this.portal.socket?.id;
     if (!socketId) {
       return false;
     }
@@ -1060,6 +1298,10 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   };
 
   broadcastElements = (elements: readonly OrderedExcalidrawElement[]) => {
+    const pageChangedOffline =
+      this.roomPersistence && this.hasRoomScene
+        ? this.recordLocalPageSetup()
+        : false;
     if (
       !this.hasRoomScene ||
       !this.portal.isOpen() ||
@@ -1067,7 +1309,9 @@ class Collab extends PureComponent<CollabProps, CollabState> {
     ) {
       return;
     }
-    const pageChanged = this.recordLocalPageSetup();
+    const pageChanged = this.roomPersistence
+      ? pageChangedOffline
+      : this.recordLocalPageSetup();
     const sceneVersion = getSceneVersion(elements);
     const elementsChanged =
       sceneVersion > this.getLastBroadcastedOrReceivedSceneVersion();
@@ -1083,7 +1327,7 @@ class Collab extends PureComponent<CollabProps, CollabState> {
   syncElements = (elements: readonly OrderedExcalidrawElement[]) => {
     this.broadcastElements(elements);
     if (this.hasRoomScene) {
-      this.queueSaveToFirebase();
+      this.queueRoomSave();
     }
   };
 
@@ -1112,6 +1356,26 @@ class Collab extends PureComponent<CollabProps, CollabState> {
       }
     },
     SYNC_FULL_SCENE_INTERVAL_MS,
+    { leading: false },
+  );
+
+  private queueRoomSave = () => {
+    if (this.roomPersistence) {
+      this.queueSaveToPersistence();
+    } else {
+      this.queueSaveToFirebase();
+    }
+  };
+
+  private queueSaveToPersistence = throttle(
+    () => {
+      if (this.portal.isOpen()) {
+        this.saveCollabRoomToFirebase(
+          getSyncableElements(this.getSceneElementsIncludingDeleted()),
+        );
+      }
+    },
+    1000,
     { leading: false },
   );
 

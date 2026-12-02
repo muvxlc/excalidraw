@@ -13,6 +13,7 @@ import type {
 
 import { WS_EVENTS, FILE_UPLOAD_TIMEOUT, WS_SUBTYPES } from "../app_constants";
 import { isSyncableElement } from "../data";
+import { isPersistenceId } from "../data/persistenceWire";
 
 import type {
   SocketUpdateData,
@@ -41,12 +42,15 @@ class Portal {
 
     // Initialize socket listeners
     this.socket.on("init-room", () => {
-      if (this.socket) {
-        this.socket.emit("join-room", this.roomId);
+      if (this.socket === socket) {
+        socket.emit("join-room", id);
         trackEvent("share", "room joined");
       }
     });
     this.socket.on("new-user", async (_socketId: string) => {
+      if (this.socket !== socket) {
+        return;
+      }
       this.broadcastScene(
         WS_SUBTYPES.INIT,
         this.collab.getSceneElementsIncludingDeleted(),
@@ -54,7 +58,9 @@ class Portal {
       );
     });
     this.socket.on("room-user-change", (clients: SocketId[]) => {
-      this.collab.setCollaborators(clients);
+      if (this.socket === socket) {
+        this.collab.setCollaborators(clients);
+      }
     });
 
     return socket;
@@ -64,7 +70,11 @@ class Portal {
     if (!this.socket) {
       return;
     }
-    this.queueFileUpload.flush();
+    if (this.roomId && isPersistenceId(this.roomId)) {
+      this.queueFileUpload.cancel();
+    } else {
+      this.queueFileUpload.flush();
+    }
     this.socket.close();
     this.socket = null;
     this.roomId = null;
@@ -78,7 +88,8 @@ class Portal {
       this.socketInitialized &&
       this.socket &&
       this.roomId &&
-      this.roomKey
+      this.roomKey &&
+      (!isPersistenceId(this.roomId) || this.socket.connected)
     );
   }
 
@@ -107,13 +118,14 @@ class Portal {
   }
 
   queueFileUpload = throttle(async () => {
+    const socket = this.socket;
     try {
       await this.collab.fileManager.saveFiles({
         elements: this.collab.excalidrawAPI.getSceneElementsIncludingDeleted(),
         files: this.collab.excalidrawAPI.getFiles(),
       });
     } catch (error: any) {
-      if (error.name !== "AbortError") {
+      if (this.socket === socket && error.name !== "AbortError") {
         this.collab.excalidrawAPI.updateScene({
           appState: {
             errorMessage: error.message,
@@ -122,6 +134,9 @@ class Portal {
       }
     }
 
+    if (this.socket !== socket) {
+      return;
+    }
     let isChanged = false;
     const newElements = this.collab.excalidrawAPI
       .getSceneElementsIncludingDeleted()
