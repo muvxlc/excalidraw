@@ -1,0 +1,77 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-excalidraw}
+      POSTGRES_USER: ${POSTGRES_USER:-excalidraw}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    command:
+      - sh
+      - -c
+      - "chown -R postgres:postgres /var/lib/postgresql/wal_archive && exec docker-entrypoint.sh postgres -c wal_level=replica -c archive_mode=on -c 'archive_command=test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f' -c max_wal_senders=3"
+    volumes:
+      - excalidraw_pg_data:/var/lib/postgresql/data
+      - excalidraw_pg_wal_archive:/var/lib/postgresql/wal_archive
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-excalidraw} -d ${POSTGRES_DB:-excalidraw}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PORT: "3083"
+      DATABASE_URL: postgres://${POSTGRES_USER:-excalidraw}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:-excalidraw}
+      AUTHENTIK_ISSUER: ${AUTHENTIK_ISSUER:?AUTHENTIK_ISSUER is required}
+      AUTHENTIK_CLIENT_ID: ${AUTHENTIK_CLIENT_ID:?AUTHENTIK_CLIENT_ID is required}
+      EXCALIDRAW_BOOTSTRAP_TOKEN: ${EXCALIDRAW_BOOTSTRAP_TOKEN:-}
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3083/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  relay:
+    image: ${RELAY_IMAGE:-excalidraw/excalidraw-room:latest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${RELAY_PORT:-3002}:80"
+    networks:
+      - backend
+
+  web:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_PROXY_UPSTREAM: http://api:3083
+      AI_PROXY_UPSTREAM: ${AI_PROXY_UPSTREAM:-https://router.bangkhan.com/v1}
+      AI_PROXY_KEY: ${AI_PROXY_KEY:-}
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3080}:80"
+    networks:
+      - backend
+
+volumes:
+  excalidraw_pg_data:
+  excalidraw_pg_wal_archive:
+
+networks:
+  backend:
+    driver: bridge

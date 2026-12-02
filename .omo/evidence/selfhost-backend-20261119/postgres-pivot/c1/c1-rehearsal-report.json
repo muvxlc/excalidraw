@@ -1,0 +1,87 @@
+{
+  "gate": "C1",
+  "status": "PASS (local)",
+  "date": "2026-12-02",
+  "branch": "ulw/selfhost-c1-postgres-20261202",
+  "worktree": "/Volumes/data/omo/excalidraw-wt/selfhost-c1-postgres-20261202",
+  "integratedBaseSha": "daa7f03e",
+  "sourceCommits": {
+    "b2": "ef51ae8b6bb2222d6f7a9db3960cf136b3424c7b",
+    "b3": "95109c8b48f98281e85f38640bf83cb4e0cdb0be",
+    "mergeBase": "2be7aab932e82ea7169107970a1fe5c8501f72d3"
+  },
+  "jointGates": {
+    "apiTests": "17/17 PASS (vitest --config vitest.rules.config.mts api/tests)",
+    "appTests": "29/29 PASS (encryptedPersistence.test.ts 5/5, ownerDocuments.test.ts 24/24)",
+    "apiTypecheck": "PASS (exit 0)",
+    "appTypecheck": "PASS (exit 0)",
+    "changedFileEslint": "PASS (exit 0, --max-warnings=0 on App.tsx, vite.config.mts)",
+    "appBuild": "PASS (vite build, exit 0)",
+    "composeConfigQuiet": "PASS (docker compose -f deploy/selfhost-compose.yml config --quiet, exit 0)"
+  },
+  "sameOriginRouting": {
+    "GET /api/health": "200 {\"ok\":true}",
+    "GET /api/ai/test": "200 {\"upstream\":\"ai-stub\",\"path\":\"/ai/test\"} (not shadowed by /api/)",
+    "GET /api/me (unauth)": "401 {\"code\":\"unauthenticated\"}",
+    "GET /socket.io/": "200 text/html (not shadowed by /api/)",
+    "dbPublicPort": "none (5432/tcp internal network only)"
+  },
+  "backupAndRestore": {
+    "targets": {
+      "schedule": "Daily pg_dump -Fc + pg_basebackup + continuous WAL archiving",
+      "retentionDays": 14,
+      "targetRpoMinutes": 5,
+      "targetRtoMinutes": 30,
+      "capacityScope": "staging-size local fixture only; no production capacity claim"
+    },
+    "rehearsalA_restart": {
+      "elapsedMs": 4202,
+      "healthAfterRestart": 200,
+      "manifestMatch": true
+    },
+    "rehearsalB_pgDumpRestore": {
+      "pgDumpMs": 227,
+      "pgRestoreMs": 225,
+      "encryptedOffsiteBytes": 20320,
+      "manifestMatch": true
+    },
+    "rehearsalC_walPitr": {
+      "pgBaseBackupMs": 4098,
+      "pitrRecoveryPromoteMs": 2167,
+      "targetTimeUtc": "2026-12-02 11:59:49.874436+00",
+      "postTargetMutationRolledBack": true,
+      "manifestMatch": true
+    },
+    "checksums": {
+      "ownerAttachmentSha256": "bc09c2590d2502c8ffaf1a3c09aa89df222e03d186a8daa0c7fce6321fb6e928",
+      "roomEncryptedFileSha256": "c4849e6aaed8702636efc482a9133992d1cd79420f843dc23d7d9613dd0b657f",
+      "shareEncryptedFileSha256": "83db4b00b3ee69bafe20436fdeec7b63d3f756a8ac4413e8b4ef63c9e0342fa5"
+    }
+  },
+  "chromeVerificationOnPitrDb": {
+    "share": {
+      "id": "b2-22222222222222222222222222222222",
+      "key": "<REDACTED>",
+      "sceneStatus": 200,
+      "fileStatus": 200,
+      "screenshot": "c1-restored-share.png"
+    },
+    "room": {
+      "id": "b2-11111111111111111111111111111111",
+      "key": "<REDACTED>",
+      "sceneStatus": 200,
+      "fileStatus": 200,
+      "screenshot": "c1-restored-room.png"
+    },
+    "ownerDoc": {
+      "id": "doc_c1_owner_1",
+      "revision": 2,
+      "listStatus": 200,
+      "docStatus": 200,
+      "assetStatus": 200,
+      "assetSha256Match": true,
+      "screenshot": "c1-restored-owner-doc.png"
+    }
+  },
+  "stagingChecks": "NOT RUN (local rehearsal only; no staging/Komodo/master/production/live authentik/Firebase changes)"
+}

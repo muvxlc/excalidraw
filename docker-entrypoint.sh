@@ -6,7 +6,14 @@ while [ "${AI_PROXY_UPSTREAM%/}" != "$AI_PROXY_UPSTREAM" ]; do
   AI_PROXY_UPSTREAM=${AI_PROXY_UPSTREAM%/}
 done
 upstream=$(printf '%s' "$AI_PROXY_UPSTREAM" | sed 's/[\\&|]/\\&/g')
-sed "s|__AI_UPSTREAM__|$upstream|g" /etc/nginx/nginx.conf.template > /etc/nginx/conf.d/default.conf
+
+API_PROXY_UPSTREAM=${API_PROXY_UPSTREAM:-http://api:3083}
+while [ "${API_PROXY_UPSTREAM%/}" != "$API_PROXY_UPSTREAM" ]; do
+  API_PROXY_UPSTREAM=${API_PROXY_UPSTREAM%/}
+done
+api_upstream=$(printf '%s' "$API_PROXY_UPSTREAM" | sed 's/[\\&|]/\\&/g')
+
+sed -e "s|__AI_UPSTREAM__|$upstream|g" -e "s|__API_UPSTREAM__|$api_upstream|g" /etc/nginx/nginx.conf.template > /etc/nginx/conf.d/default.conf
 
 umask 077
 : > /etc/nginx/conf.d/ai-auth.conf
